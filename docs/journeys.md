@@ -443,6 +443,13 @@ Worst impact: the agent escapes the worktree, runs as root, or containers are le
 - Expected: the image and the `db` service are read as written; `None` runs in place and
   hands the environment back unchanged.
 
+**J7.5 Tmpfs size and descriptor ceiling** — I `TestContainersCarryTmpfsSizeAndNofile`; U `TestFromAgentReadsTmpSizeAndNofile`
+- Resources: sh, fake docker binary.
+- Preconditions: a fake `docker` that logs every `docker run` line; a manifest with and without `tmp_size`/`nofile`.
+- Data: a `db` service; `tmp_size: 2g`, `nofile: 1024`; invalid `2g,exec`, `-1`, `0`, `lots`.
+- Steps: prepare the sandbox; parse the manifest map.
+- Expected: the agent and every service carry `--tmpfs … size=` on `/tmp`, `/run` (and the service data dir) and `--ulimit nofile=N:N`, with defaults `1g`/`64m`/`65536` that do not narrow what a run could do under `--memory 1g`; the manifest values replace the defaults; a value that is not a size or a count is refused before any command runs.
+
 ## J8 — Deploy and rollback · high
 
 *A delivery profile deploys, migrates, health-checks, and rolls back.*

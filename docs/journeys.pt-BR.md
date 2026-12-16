@@ -450,6 +450,13 @@ Pior impacto: o agente escapa do worktree, roda como root, ou containers ficam p
 - Esperado: a imagem e o serviço `db` são lidos como escritos; o `None` roda no lugar e
   devolve o ambiente sem mudança.
 
+**J7.5 Tamanho do tmpfs e teto de descritores** — I `TestContainersCarryTmpfsSizeAndNofile`; U `TestFromAgentReadsTmpSizeAndNofile`
+- Recursos: sh, binário `docker` falso.
+- Pré-condições: um `docker` falso que registra cada linha de `docker run`; um manifesto com e sem `tmp_size`/`nofile`.
+- Dados: um serviço `db`; `tmp_size: 2g`, `nofile: 1024`; inválidos `2g,exec`, `-1`, `0`, `lots`.
+- Passos: preparar o sandbox; ler o mapa do manifesto.
+- Esperado: o agente e cada serviço levam `--tmpfs … size=` em `/tmp`, `/run` (e no diretório de dados do serviço) e `--ulimit nofile=N:N`, com padrões `1g`/`64m`/`65536` que não estreitam o que um run já podia sob `--memory 1g`; os valores do manifesto trocam os padrões; um valor que não é tamanho nem contagem é recusado antes de qualquer comando.
+
 ## J8 — Deploy e rollback · alta
 
 *Um perfil de entrega faz deploy, migra, checa saúde e reverte.*

@@ -69,6 +69,38 @@ type Docker struct {
 	// ReadOnly mounts the worktree read-only (`:ro`): a hunt or a
 	// report-mode review cannot write it even if it tries.
 	ReadOnly bool
+	// TmpSize is the size of each writable tmpfs (`1g`, `512m`); empty means
+	// DefaultTmpSize, the memory limit those pages already count against.
+	TmpSize string
+	// NoFile is the file-descriptor ceiling (`--ulimit nofile`); 0 means
+	// DefaultNoFile.
+	NoFile int
+}
+
+// Defaults that change nothing a run could do inside the container's other
+// limits: tmpfs pages are charged to --memory 1g, and 65536 descriptors is
+// far above what a build or a test suite opens.
+const (
+	DefaultTmpSize = "1g"
+	DefaultNoFile  = 65536
+)
+
+var tmpSizePattern = regexp.MustCompile(`^[1-9][0-9]{0,5}[kmg]$`)
+
+func (d Docker) tmpSize() string { return first(d.TmpSize, DefaultTmpSize) }
+
+func (d Docker) noFile() int {
+	if d.NoFile > 0 {
+		return d.NoFile
+	}
+	return DefaultNoFile
+}
+
+// limits are the flags every container gets: the resource limits plus the
+// descriptor ceiling.
+func (d Docker) limits() []string {
+	n := strconv.Itoa(d.noFile())
+	return append(resourceLimits(), "--ulimit", "nofile="+n+":"+n)
 }
 
 func (Docker) Name() string { return "docker" }
@@ -83,7 +115,10 @@ func FromAgent(manifest *agent.Agent) (Sandbox, bool, error) {
 		return nil, false, nil
 	}
 	rawFields, _ := manifest.Fields.Map()["sandbox"].(map[string]string)
-	fields := rawFields
+	return fromFields(rawFields)
+}
+
+func fromFields(fields map[string]string) (Sandbox, bool, error) {
 	if len(fields) == 0 {
 		return nil, false, nil
 	}
@@ -97,6 +132,19 @@ func FromAgent(manifest *agent.Agent) (Sandbox, bool, error) {
 	config := Docker{Image: strings.TrimSpace(fields["image"])}
 	if config.Image == "" {
 		return nil, false, errors.New("sandbox: docker image is required")
+	}
+	if raw := strings.TrimSpace(fields["tmp_size"]); raw != "" {
+		if !tmpSizePattern.MatchString(raw) {
+			return nil, false, fmt.Errorf("sandbox: tmp_size %q is not a size such as 512m or 2g", raw)
+		}
+		config.TmpSize = raw
+	}
+	if raw := strings.TrimSpace(fields["nofile"]); raw != "" {
+		n, err := strconv.Atoi(raw)
+		if err != nil || n < 1 || n > 1048576 {
+			return nil, false, fmt.Errorf("sandbox: nofile %q is not a count between 1 and 1048576", raw)
+		}
+		config.NoFile = n
 	}
 	if raw := strings.TrimSpace(fields["services"]); raw != "" {
 		if err := json.Unmarshal([]byte(raw), &config.Services); err != nil {
@@ -165,8 +213,8 @@ func (d Docker) Prepare(ctx context.Context, dir string, env []string) (Env, fun
 		}
 		name := id + "-" + safeName.ReplaceAllString(service.Name, "-")
 		args := []string{"run", "-d", "--name", name, "--label", "trilha.run=" + id, "--network", network, "--network-alias", service.Name}
-		args = append(args, resourceLimits()...)
-		args = append(args, "--tmpfs", "/tmp:rw,nosuid,nodev", "--tmpfs", "/run:rw,nosuid,nodev", "--tmpfs", "/var/lib/postgresql/data:rw,nosuid,nodev")
+		args = append(args, d.limits()...)
+		args = append(args, "--tmpfs", "/tmp:rw,nosuid,nodev,size="+d.tmpSize(), "--tmpfs", "/run:rw,nosuid,nodev,size=64m", "--tmpfs", "/var/lib/postgresql/data:rw,nosuid,nodev,size="+d.tmpSize())
 		for key, value := range service.Env {
 			args = append(args, "--env", key+"="+value)
 		}
@@ -195,11 +243,11 @@ func (d Docker) Prepare(ctx context.Context, dir string, env []string) (Env, fun
 		return fail(err)
 	}
 	args := []string{"run", "-d", "--name", mainContainer, "--label", "trilha.run=" + id, "--network", network}
-	args = append(args, resourceLimits()...)
+	args = append(args, d.limits()...)
 	args = append(args, agentPrivileges()...)
 	args = append(args,
-		"--tmpfs", "/tmp:rw,nosuid,nodev",
-		"--tmpfs", "/run:rw,nosuid,nodev",
+		"--tmpfs", "/tmp:rw,nosuid,nodev,size="+d.tmpSize(),
+		"--tmpfs", "/run:rw,nosuid,nodev,size=64m",
 		"--env-file", environmentFile,
 		"--mount", workspaceMount(absolute, d.ReadOnly),
 		"--workdir", "/workspace", d.Image, "tail", "-f", "/dev/null",

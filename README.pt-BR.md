@@ -267,7 +267,9 @@ Postgres ainda roda o servidor temporário do `initdb`, e o agente então encont
 
 O runner cria uma rede privada, sobe os serviços declarados, monta só o worktree em
 `/workspace` e executa drivers externos e checks por `docker exec`. CPU, memória, PIDs, raiz
-somente leitura, `cap-drop ALL` e `no-new-privileges` são fixos no runner. O socket Docker nunca é
+somente leitura, `cap-drop ALL` e `no-new-privileges` são fixos no runner. Dois outros se ajustam no mesmo mapa: `tmp_size` (tamanho de cada tmpfs
+gravável, padrão `1g`, o limite de memória a que ele já conta) e `nofile` (teto de descritores de
+arquivo, padrão `65536`). O socket Docker nunca é
 montado no container do agente, e o teardown remove containers e rede em todo caminho. Um
 container que não fica de pé é reportado com a saída dele mesmo, em vez de aparecer depois como
 uma falha inexplicada de `docker exec`.

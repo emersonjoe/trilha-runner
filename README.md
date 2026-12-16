@@ -266,7 +266,9 @@ answers while Postgres is still running `initdb`'s temporary server, and the age
 
 The runner creates a private network, starts declared services, mounts only the worktree at
 `/workspace`, and executes external drivers and checks through `docker exec`. CPU, memory, PID,
-read-only-root, `cap-drop ALL` and `no-new-privileges` limits are fixed by the runner. The Docker
+read-only-root, `cap-drop ALL` and `no-new-privileges` limits are fixed by the runner. Two more
+are tunable in the same map: `tmp_size` (size of each writable tmpfs, default `1g`, the memory
+limit it already counts against) and `nofile` (file-descriptor ceiling, default `65536`). The Docker
 socket is never mounted into the agent container, and teardown removes containers and the network
 on every path. A container that does not stay up is reported with its own output rather than
 surfacing later as an unexplained `docker exec` failure.
