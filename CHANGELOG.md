@@ -2,6 +2,24 @@
 
 This project follows semantic versioning.
 
+## 0.7.1 — 2026-12-16
+
+Stack and supply-chain hygiene; nothing a run could do before is narrowed.
+
+### Changed
+
+- `github.com/emersonjoe/trilha` v0.123.0 → v0.162.1 (the `go` directive stays `1.22`).
+  `govulncheck ./...` is clean on go1.26.12.
+- The sandbox gives every writable tmpfs a declared size (`/tmp` and a service's data directory
+  `1g`, `/run` `64m`) and every container `--ulimit nofile=65536:65536`. The `tmp_size` and
+  `nofile` keys of the manifest's `sandbox:` map change them; a value that is not a size or a
+  count is refused. The network is untouched in this version (see spec 002).
+
+### Security
+
+- `ci.yml` runs with `permissions: contents: read`.
+- `.github/dependabot.yml` watches `gomod` and `github-actions` weekly.
+
 ## 0.7.0 — 2026-10-26
 
 Proportional changes: a reviewer should not get 400 lines of AI changes for something 5 lines

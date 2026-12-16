@@ -250,3 +250,53 @@ func TestReadOnlyRunMountsTheWorktreeReadOnly(t *testing.T) {
 		}
 	}
 }
+
+// Every writable temp directory has a size the operator can read off the
+// command line, and every container has a file-descriptor ceiling. Neither
+// may change what a run could do inside today's limits: the tmpfs default is
+// the memory limit it already counts against.
+func TestContainersCarryTmpfsSizeAndNofile(t *testing.T) {
+	binary, logPath := fakeDocker(t, "true")
+	_, release, err := Docker{Image: "alpine:3", Binary: binary,
+		Services: []Service{{Name: "db", Image: "postgres:16-alpine"}}}.Prepare(
+		context.Background(), t.TempDir(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer release()
+	for _, line := range calls(t, logPath) {
+		if !strings.HasPrefix(line, "run -d ") {
+			continue
+		}
+		for _, flag := range []string{"--tmpfs /tmp:rw,nosuid,nodev,size=1g", "--tmpfs /run:rw,nosuid,nodev,size=64m", "--ulimit nofile=65536:65536"} {
+			if !strings.Contains(line, flag) {
+				t.Errorf("container line misses %q:\n%s", flag, line)
+			}
+		}
+		if strings.Contains(line, "/var/lib/postgresql/data") && !strings.Contains(line, "/var/lib/postgresql/data:rw,nosuid,nodev,size=1g") {
+			t.Errorf("service data dir has no size:\n%s", line)
+		}
+	}
+}
+
+// The manifest can change both values, and a value that is not a size or a
+// count is refused instead of being passed to the Docker command line.
+func TestFromAgentReadsTmpSizeAndNofile(t *testing.T) {
+	good, ok, err := fromFields(map[string]string{"image": "alpine:3", "tmp_size": "2g", "nofile": "1024"})
+	if err != nil || !ok {
+		t.Fatalf("good fields refused: %v", err)
+	}
+	if d := good.(Docker); d.TmpSize != "2g" || d.NoFile != 1024 {
+		t.Errorf("fields not read: %+v", d)
+	}
+	for _, bad := range []map[string]string{
+		{"image": "alpine:3", "tmp_size": "2g,exec"},
+		{"image": "alpine:3", "tmp_size": "-1"},
+		{"image": "alpine:3", "nofile": "0"},
+		{"image": "alpine:3", "nofile": "lots"},
+	} {
+		if _, _, err := fromFields(bad); err == nil {
+			t.Errorf("accepted %v", bad)
+		}
+	}
+}
