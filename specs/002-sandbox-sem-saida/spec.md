@@ -1,6 +1,6 @@
 # Spec 002 — Sandbox sem saída por padrão (0.8.0)
 
-- **Issue**: 0.8.0 (aberta junto com esta spec; ver o número no CHANGELOG da 0.8.0)
+- **Issue**: #23 (0.8.0); origem: auditoria da #22
 - **Branch**: `002-sandbox-sem-saida`
 - **Versão**: 0.8.0
 - **Estado**: proposta. A 0.7.1 não muda a rede (issue #22).
