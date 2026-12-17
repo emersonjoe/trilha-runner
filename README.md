@@ -287,9 +287,13 @@ safe at the same time:
 
 ### Network: no way out by default (0.8.0)
 
-The run's network is created with `docker network create --internal`: the agent, the checks and
-the services reach each other and nothing else — no route to the internet, to the host or to a
-cloud metadata service, and Docker's resolver answers no outside name. Two keys of the same map
+The run's network is an internal macvlan network (`docker network create --driver macvlan
+--internal`): the agent, the checks and the services reach each other and nothing else — no route
+to the internet, to the host or to a cloud metadata service, and Docker's resolver answers no
+outside name. macvlan rather than an internal bridge because a bridge gives the host an address
+on the network (its gateway), and a container then reaches every host service listening on all
+interfaces — the CI caught exactly that. Where macvlan is unavailable (rootless Docker), the run
+falls back to an internal bridge and its log and evidence say what that leaves reachable. Two keys of the same map
 open it, and the run's evidence records which one was in force:
 
 ```yaml
@@ -328,6 +332,8 @@ What this does **not** cover, stated rather than promised:
   out for the worktree's content. List only what the run needs.
 - The agent and the services share the internal network, so the agent reaches every service
   port, as before.
+- With the internal-bridge fallback (no macvlan) the host's services listening on every interface
+  stay reachable through the gateway; the evidence records `isolation: bridge`.
 - On Docker older than 26 an internal network still forwards outside DNS queries; use a current
   daemon (the CI and the maintainers use 29).
 

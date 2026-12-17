@@ -22,12 +22,14 @@ type networkDocker struct {
 	mode      string
 	allow     []string
 	decisions []egress.Decision
+	isolation string
+	warning   string
 }
 
 func (*networkDocker) Name() string { return "docker" }
 func (d *networkDocker) Prepare(ctx context.Context, dir string, env []string) (sandbox.Env, func() error, error) {
 	d.env = append([]string(nil), env...)
-	return sandbox.Env{Dir: dir, Env: env, Network: d.mode, Allow: d.allow,
+	return sandbox.Env{Dir: dir, Env: env, Network: d.mode, Allow: d.allow, Isolation: d.isolation, Warning: d.warning,
 		Egress: func() []egress.Decision { return d.decisions }}, func() error { return nil }, nil
 }
 
@@ -78,7 +80,7 @@ func TestSandboxNetworkIsRecordedInTheRunEvidence(t *testing.T) {
 	}
 	var logged []string
 	r.Log = func(line string) { logged = append(logged, line) }
-	box := &networkDocker{mode: "allow", allow: []string{"proxy.golang.example:443"}, decisions: []egress.Decision{
+	box := &networkDocker{mode: "allow", allow: []string{"proxy.golang.example:443"}, isolation: "bridge", warning: "macvlan is unavailable", decisions: []egress.Decision{
 		{Allowed: true, Destination: "proxy.golang.example:443", Address: "93.184.215.14:443"},
 		{Allowed: true, Destination: "proxy.golang.example:443", Address: "93.184.215.14:443"},
 		{Allowed: false, Destination: "registry.npmjs.example:443", Reason: "not in the allow list"},
@@ -100,7 +102,7 @@ func TestSandboxNetworkIsRecordedInTheRunEvidence(t *testing.T) {
 	if record == nil {
 		t.Fatalf("no sandbox network evidence in %+v", res.Evidence)
 	}
-	if record.Meta["network"] != "allow" || record.Meta["allow"] != "proxy.golang.example:443" ||
+	if record.Meta["network"] != "allow" || record.Meta["isolation"] != "bridge" || !strings.Contains(record.Note, "macvlan is unavailable") || record.Meta["allow"] != "proxy.golang.example:443" ||
 		record.Meta["allowed"] != "proxy.golang.example:443" || record.Meta["denied"] != "registry.npmjs.example:443" {
 		t.Fatalf("meta = %v", record.Meta)
 	}
@@ -108,7 +110,7 @@ func TestSandboxNetworkIsRecordedInTheRunEvidence(t *testing.T) {
 		t.Fatalf("note does not say what was denied and how to allow it: %q", record.Note)
 	}
 	joined := strings.Join(logged, "\n")
-	if !strings.Contains(joined, "registry.npmjs.example:443") {
+	if !strings.Contains(joined, "registry.npmjs.example:443") || !strings.Contains(joined, "warning: macvlan is unavailable") {
 		t.Fatalf("the operator's log does not name the denied destination:\n%s", joined)
 	}
 }

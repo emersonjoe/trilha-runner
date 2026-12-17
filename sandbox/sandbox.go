@@ -40,7 +40,18 @@ type Env struct {
 	// Egress answers what the proxy let through and refused so far. Call it
 	// before the release: the proxy's log goes with its container.
 	Egress func() []egress.Decision
+	// Isolation is how a closed network was made: IsolationMacvlan, or
+	// IsolationBridge when macvlan was unavailable; Warning then says what
+	// that leaves reachable.
+	Isolation string
+	Warning   string
 }
+
+// How a closed network keeps the host out.
+const (
+	IsolationMacvlan = "macvlan"
+	IsolationBridge  = "bridge"
+)
 
 // The network a Docker sandbox gives a run.
 const (
@@ -276,8 +287,22 @@ func (d Docker) Prepare(ctx context.Context, dir string, env []string) (Env, fun
 		return Env{}, func() error { return nil }, cause
 	}
 	mode := d.Mode()
-	if output, err := d.command(ctx, networkCreate(id, network, mode)...).CombinedOutput(); err != nil {
+	isolation, warning := "", ""
+	if output, err := d.command(ctx, networkCreate(id, network, mode, false)...).CombinedOutput(); err == nil {
+		if mode != NetworkOpen {
+			isolation = IsolationMacvlan
+		}
+	} else if mode == NetworkOpen {
 		return fail(fmt.Errorf("sandbox: create network: %w: %s", err, strings.TrimSpace(string(output))))
+	} else if fallback, fallbackErr := d.command(ctx, networkCreate(id, network, mode, true)...).CombinedOutput(); fallbackErr != nil {
+		return fail(fmt.Errorf("sandbox: create network: %w: %s; internal bridge: %s", err, strings.TrimSpace(string(output)), strings.TrimSpace(string(fallback))))
+	} else {
+		// Rootless Docker, or a kernel without macvlan: an internal bridge
+		// still has no way to the internet, but the host owns its gateway
+		// address, so a service listening on every interface of the host is
+		// reachable. Said, not hidden.
+		isolation = IsolationBridge
+		warning = "macvlan is unavailable (" + strings.TrimSpace(string(output)) + "), so the run's network is an internal bridge: no internet, but the host's own services listening on every interface are reachable through the network's gateway"
 	}
 	runEnv := []string{"TRILHA_EGRESS=" + mode}
 	if mode == NetworkAllow {
@@ -360,7 +385,8 @@ func (d Docker) Prepare(ctx context.Context, dir string, env []string) (Env, fun
 	}
 	// No `env` on the prefix: the container already holds the environment.
 	prepared := Env{Dir: absolute, Prefix: []string{first(d.Binary, "docker"), "exec", "-i", "--workdir", "/workspace", mainContainer},
-		Network: mode, Allow: append([]string(nil), d.Allow...), Egress: func() []egress.Decision { return nil }}
+		Network: mode, Allow: append([]string(nil), d.Allow...), Egress: func() []egress.Decision { return nil },
+		Isolation: isolation, Warning: warning}
 	if mode == NetworkOpen {
 		prepared.Allow = nil
 	}
@@ -377,12 +403,19 @@ func (d Docker) Prepare(ctx context.Context, dir string, env []string) (Env, fun
 }
 
 // networkCreate is the `docker network create` of a run. Only an open
-// network has a way out; the default is internal, so a container on it
-// reaches the run's other containers and nothing else — no route out, and
-// Docker's resolver answers no name outside the network.
-func networkCreate(id, network, mode string) []string {
+// network has a way out. The default is an internal macvlan network: its
+// containers reach each other and nothing else — no route out, no address of
+// the host (an internal *bridge* still gives the host its gateway address,
+// and a container reaches any host service listening on every interface;
+// macvlan keeps the host off the network), and Docker's resolver answers no
+// name outside it. bridge asks for the internal bridge, the fallback where
+// macvlan is unavailable.
+func networkCreate(id, network, mode string, bridge bool) []string {
 	args := []string{"network", "create", "--label", "trilha.run=" + id}
 	if mode != NetworkOpen {
+		if !bridge {
+			args = append(args, "--driver", "macvlan")
+		}
 		args = append(args, "--internal")
 	}
 	return append(args, network)

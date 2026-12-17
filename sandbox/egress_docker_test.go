@@ -42,6 +42,32 @@ func hostListener(t *testing.T) string {
 	return port
 }
 
+// daemonHost is a listener on the Docker host itself (a container in the
+// host's network namespace) and the host's addresses: on Linux that is the
+// machine, under Docker Desktop the VM. An internal bridge gives the host its
+// gateway address, and this is what a container would reach through it.
+func daemonHost(t *testing.T) (port string, addresses []string) {
+	t.Helper()
+	port = "38123"
+	name := "trilha-test-hostlisten-" + strings.ReplaceAll(t.Name(), "/", "-")
+	exec.Command("docker", "rm", "-f", name).Run()
+	if output, err := exec.Command("docker", "run", "-d", "--rm", "--name", name, "--network", "host", "alpine:3", "sh", "-c",
+		`while true; do printf 'HTTP/1.0 200 OK\r\n\r\nHOST-REACHED' | nc -l -p `+port+`; done`).CombinedOutput(); err != nil {
+		t.Fatalf("host listener: %v: %s", err, output)
+	}
+	t.Cleanup(func() { exec.Command("docker", "rm", "-f", name).Run() })
+	output, err := exec.Command("docker", "run", "--rm", "--network", "host", "alpine:3", "sh", "-c", `ip -4 -o addr | awk '{print $4}' | cut -d/ -f1`).Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, address := range strings.Fields(string(output)) {
+		if address != "127.0.0.1" {
+			addresses = append(addresses, net.JoinHostPort(address, port))
+		}
+	}
+	return port, addresses
+}
+
 type box struct {
 	t       *testing.T
 	env     Env
@@ -90,10 +116,11 @@ func (b *box) hostTargets(port string) []string {
 func TestDockerRunWithoutAllowListHasNoWayOut(t *testing.T) {
 	requireDocker(t)
 	port := hostListener(t)
+	daemonPort, daemonAddresses := daemonHost(t)
 
 	open := start(t, Docker{Image: "alpine:3", Open: true})
 	reached := false
-	for _, target := range open.hostTargets(port) {
+	for _, target := range append(open.hostTargets(port), open.hostTargets(daemonPort)...) {
 		if output, _ := open.sh("wget -q -T 5 -O- " + web(target, "/")); strings.Contains(output, "HOST-REACHED") {
 			reached = true
 		}
@@ -103,10 +130,12 @@ func TestDockerRunWithoutAllowListHasNoWayOut(t *testing.T) {
 	}
 
 	closed := start(t, Docker{Image: "alpine:3"})
-	if closed.env.Network != NetworkNone {
-		t.Fatalf("network = %q", closed.env.Network)
+	if closed.env.Network != NetworkNone || closed.env.Isolation != IsolationMacvlan {
+		t.Fatalf("network = %q, isolation %q (%s)", closed.env.Network, closed.env.Isolation, closed.env.Warning)
 	}
-	for _, target := range append(closed.hostTargets(port), "example.com:80", "169.254.169.254:80", "93.184.215.14:80") {
+	targets := append(closed.hostTargets(port), closed.hostTargets(daemonPort)...)
+	targets = append(targets, daemonAddresses...)
+	for _, target := range append(targets, "example.com:80", "169.254.169.254:80", "93.184.215.14:80") {
 		if output, ok := closed.sh("wget -q -T 5 -O- " + web(target, "/")); ok || strings.Contains(output, "HOST-REACHED") {
 			t.Errorf("%s reached from a closed sandbox: %s", target, output)
 		}
@@ -123,6 +152,7 @@ func TestDockerRunWithoutAllowListHasNoWayOut(t *testing.T) {
 func TestDockerAllowListGoesOnlyThroughTheProxy(t *testing.T) {
 	requireDocker(t)
 	port := hostListener(t)
+	daemonPort, daemonAddresses := daemonHost(t)
 	b := start(t, Docker{Image: "alpine:3", Allow: []string{"example.com:80", "example.com:443"}})
 	if b.env.Network != NetworkAllow {
 		t.Fatalf("network = %q", b.env.Network)
@@ -141,9 +171,13 @@ func TestDockerAllowListGoesOnlyThroughTheProxy(t *testing.T) {
 	if !strings.Contains(denied, "403") || !strings.Contains(denied, "example.org:443 denied") || !strings.Contains(denied, "allow:") {
 		t.Fatalf("CONNECT to an unlisted destination = %q", denied)
 	}
-	for _, target := range append(b.hostTargets(port), "169.254.169.254:80") {
+	targets := append(append(b.hostTargets(port), b.hostTargets(daemonPort)...), daemonAddresses...)
+	for _, target := range append(targets, "169.254.169.254:80") {
 		if output, ok := b.sh("wget -q -T 5 -O- " + web(target, "/")); ok || strings.Contains(output, "HOST-REACHED") {
 			t.Errorf("%s reached through the proxy: %s", target, output)
+		}
+		if output, ok := b.sh("unset http_proxy HTTP_PROXY; wget -q -T 5 -O- " + web(target, "/")); ok || strings.Contains(output, "HOST-REACHED") {
+			t.Errorf("%s reached directly from the allow-list sandbox: %s", target, output)
 		}
 	}
 	if output, ok := b.sh("unset http_proxy HTTP_PROXY; wget -q -T 5 -O- " + web("example.com", "/")); ok {

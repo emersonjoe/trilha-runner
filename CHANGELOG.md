@@ -9,9 +9,13 @@ fails until its destinations are listed — read **Migration** below before upgr
 
 ### Security
 
-- The run's network is created `--internal`: the agent, the checks and the services reach each
-  other and nothing else — not the internet, not the host, not `169.254.169.254` — and Docker's
-  resolver answers no outside name. Before, every run had a bridge with free egress.
+- The run's network is an internal macvlan network (`--driver macvlan --internal`): the agent,
+  the checks and the services reach each other and nothing else — not the internet, not the host,
+  not `169.254.169.254` — and Docker's resolver answers no outside name. Before, every run had a
+  bridge with free egress. Not an internal bridge: that gives the host the gateway address, and a
+  container reaches every host service listening on all interfaces (caught by the CI's Docker
+  test). Where macvlan is unavailable (rootless Docker) the run falls back to an internal bridge,
+  with a warning in the log and `isolation: bridge` in the evidence.
 - `allow:` in the manifest's `sandbox:` map lists destinations (`host` = port 443, or
   `host:port`). They are reached through an egress proxy the runner starts next to the agent
   (package `sandbox/egress`, standard library only, built into a `scratch` image from source on
@@ -25,7 +29,7 @@ fails until its destinations are listed — read **Migration** below before upgr
 - `run_check` stops promising "Network access and credentials are removed": on the host it says
   the network is not restricted; in the sandbox it names exactly what a check reaches.
 - Each sandboxed run records one `run` evidence (`stage: sandbox_network`) with `network`
-  (`none`, `allow`, `open`), `allow`, `allowed` and `denied`; each refusal is also a log line that
+  (`none`, `allow`, `open`), `isolation`, `allow`, `allowed` and `denied`; each refusal is also a log line that
   names the destination and how to allow it.
 
 ### Migration
@@ -46,6 +50,7 @@ fails until its destinations are listed — read **Migration** below before upgr
 - No UDP, no ICMP, no TLS inspection, no bandwidth or path limits; what is sent to an allowed
   destination is the operator's choice to allow.
 - On Docker older than 26 an internal network still forwards outside DNS queries.
+- With the internal-bridge fallback the host's services on all interfaces stay reachable.
 
 ## 0.7.2 — 2026-12-17
 

@@ -56,8 +56,11 @@ func linesWith(lines []string, prefix string) []string {
 func TestDefaultNetworkIsInternalWithNoProxy(t *testing.T) {
 	environment, lines, envFile := prepared(t, Docker{Services: []Service{{Name: "db", Image: "alpine:3"}}})
 	creates := linesWith(lines, "network create")
-	if len(creates) != 1 || !strings.Contains(creates[0], "--internal") {
+	if len(creates) != 1 || !strings.Contains(creates[0], "--driver macvlan --internal") {
 		t.Fatalf("network create = %v", creates)
+	}
+	if environment.Isolation != IsolationMacvlan || environment.Warning != "" {
+		t.Fatalf("isolation %q, warning %q", environment.Isolation, environment.Warning)
 	}
 	for _, line := range lines {
 		if strings.Contains(line, "-egress") || strings.HasPrefix(line, "build") {
@@ -76,10 +79,10 @@ func TestDefaultNetworkIsInternalWithNoProxy(t *testing.T) {
 func TestOpenNetworkIsABridge(t *testing.T) {
 	environment, lines, envFile := prepared(t, Docker{Open: true, Allow: []string{"pkg.example:443"}})
 	creates := linesWith(lines, "network create")
-	if len(creates) != 1 || strings.Contains(creates[0], "--internal") {
+	if len(creates) != 1 || strings.Contains(creates[0], "--internal") || strings.Contains(creates[0], "macvlan") {
 		t.Fatalf("network create = %v", creates)
 	}
-	if environment.Network != NetworkOpen || environment.Allow != nil {
+	if environment.Network != NetworkOpen || environment.Allow != nil || environment.Isolation != "" {
 		t.Fatalf("environment = %+v", environment)
 	}
 	if !strings.Contains(envFile, "TRILHA_EGRESS=open") {
@@ -97,7 +100,7 @@ func TestAllowListStartsTheEgressProxy(t *testing.T) {
 		Services: []Service{{Name: "db", Image: "alpine:3"}},
 	})
 	creates := linesWith(lines, "network create")
-	if len(creates) != 2 || !strings.Contains(creates[0], "--internal") || !strings.HasSuffix(creates[0], "-net") ||
+	if len(creates) != 2 || !strings.Contains(creates[0], "--driver macvlan --internal") || !strings.HasSuffix(creates[0], "-net") ||
 		strings.Contains(creates[1], "--internal") || !strings.HasSuffix(creates[1], "-out") {
 		t.Fatalf("network create = %v", creates)
 	}
@@ -173,5 +176,29 @@ func TestFromAgentReadsTheNetwork(t *testing.T) {
 		if _, err := read(bad); err == nil {
 			t.Errorf("%v accepted", bad)
 		}
+	}
+}
+
+// Where macvlan is unavailable (rootless Docker, a kernel without it) the run
+// falls back to an internal bridge — still no internet — and says what that
+// leaves open: the host's services through the gateway.
+func TestInternalBridgeFallbackIsSaid(t *testing.T) {
+	binary, logPath := fakeDocker(t, "true")
+	wrapper := binary + "-macvlan-refused"
+	script := "#!/bin/sh\ncase \"$*\" in *macvlan*) echo 'plugin macvlan not found' >&2; echo \"$@\" >> " + logPath + "; exit 1 ;; esac\nexec " + binary + " \"$@\"\n"
+	if err := os.WriteFile(wrapper, []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	environment, release, err := Docker{Image: "alpine:3", Binary: wrapper}.Prepare(context.Background(), t.TempDir(), nil)
+	if err != nil {
+		t.Fatalf("%v\n%s", err, strings.Join(calls(t, logPath), "\n"))
+	}
+	release()
+	creates := linesWith(calls(t, logPath), "network create")
+	if len(creates) != 2 || !strings.Contains(creates[0], "macvlan") || strings.Contains(creates[1], "macvlan") || !strings.Contains(creates[1], "--internal") {
+		t.Fatalf("network create = %v", creates)
+	}
+	if environment.Isolation != IsolationBridge || !strings.Contains(environment.Warning, "plugin macvlan not found") || !strings.Contains(environment.Warning, "gateway") {
+		t.Fatalf("isolation %q, warning %q", environment.Isolation, environment.Warning)
 	}
 }

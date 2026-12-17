@@ -472,20 +472,21 @@ Pior impacto: o agente escapa do worktree, roda como root, ou containers ficam p
 - Esperado: o agente e cada serviço levam `--tmpfs … size=` em `/tmp`, `/run` (e no diretório de dados do serviço) e `--ulimit nofile=N:N`, com padrões `1g`/`64m`/`65536` que não estreitam o que um run já podia sob `--memory 1g`; os valores do manifesto trocam os padrões; um valor que não é tamanho nem contagem é recusado antes de qualquer comando.
 
 **J7.6 A rede do run é interna por padrão** — I `TestDefaultNetworkIsInternalWithNoProxy`,
-`TestOpenNetworkIsABridge`, `TestAllowListStartsTheEgressProxy`; U `TestFromAgentReadsTheNetwork`
+`TestOpenNetworkIsABridge`, `TestAllowListStartsTheEgressProxy`, `TestInternalBridgeFallbackIsSaid`; U `TestFromAgentReadsTheNetwork`
 - Recursos: sh, binário docker falso.
 - Pré-condições: um `docker` falso que registra cada chamada; manifestos sem chaves de rede,
   com `network: open`, com `allow:`.
 - Dados: serviço `db`; `allow: proxy.golang.example, registry.example:8443`; inválidos
   `network: bridge`, `allow: https://pkg.example`, `allow: 169.254.169.254:80`, `open` com `allow`.
 - Passos: preparar o sandbox; ler o mapa do manifesto.
-- Esperado: `network create --internal` e nenhum proxy por padrão (`TRILHA_EGRESS=none`, sem
+- Esperado: `network create --driver macvlan --internal` e nenhum proxy por padrão (`TRILHA_EGRESS=none`, sem
   variável de proxy); `open` cria uma bridge sem `--internal`; uma lista cria a rede interna e
   uma bridge `-out`, sobe o proxy nela travado (`--cap-drop ALL`, `--read-only`,
   `no-new-privileges`, usuário `65534`) com a lista como único argumento, conecta-o à rede
   interna como `trilha-egress`, deixa o agente só na rede interna, grava `HTTP(S)_PROXY`/
   `http(s)_proxy` e `NO_PROXY=localhost,127.0.0.1,::1,db`, e a remoção apaga as duas redes;
-  valores inválidos são recusados antes de qualquer comando.
+  valores inválidos são recusados antes de qualquer comando. Um daemon que recusa macvlan recebe
+  uma bridge interna, com `isolation: bridge` e um aviso que nomeia o gateway do host.
 
 **J7.7 O proxy de saída só encaminha a lista, nunca a endereço não público** — U
 `TestParseList`, `TestPublic`, `TestProxyAllowsOnlyTheList`, `TestProxyNeverReachesNonPublicAddresses`,
@@ -507,10 +508,11 @@ Pior impacto: o agente escapa do worktree, roda como root, ou containers ficam p
 `TestDockerRunWithoutAllowListHasNoWayOut`, `TestDockerAllowListGoesOnlyThroughTheProxy`
 - Recursos: Docker (obrigatório no CI via `TRILHA_REQUIRE_DOCKER=1`); internet para o controle
   `example.com`; o primeiro run compila a imagem do proxy a partir de `golang:1.26-alpine`.
-- Pré-condições: um listener em todas as interfaces do host.
+- Pré-condições: um listener em todas as interfaces do host, e um no namespace de rede do próprio
+  host Docker (`--network host`: a máquina no Linux, a VM no Docker Desktop).
 - Dados: imagem `alpine:3`; `allow: example.com:80, example.com:443`.
-- Passos: de dentro do container, `wget` no host (por `host.docker.internal` e pelo gateway da
-  rede), no endereço de metadata, em `example.com` e num IP literal; `nslookup`; CONNECT via
+- Passos: de dentro do container, `wget` no host (por `host.docker.internal`, pelo gateway da
+  rede e por todo endereço do host Docker), no endereço de metadata, em `example.com` e num IP literal; `nslookup`; CONNECT via
   `nc`; o mesmo com as variáveis de proxy removidas.
 - Esperado: o controle (`network: open`) alcança o host; sem lista nada de fora é alcançado por
   nome ou IP e nenhum nome de fora resolve; com a lista `example.com` é alcançado pelo proxy

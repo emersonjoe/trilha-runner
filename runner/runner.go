@@ -368,6 +368,9 @@ func (r *Runner) Run(ctx context.Context, id string) (*Result, error) {
 		return fail("sandbox", err)
 	}
 	defer release()
+	if env.Warning != "" {
+		r.logf("sandbox network: warning: %s", env.Warning)
+	}
 
 	runDir := wm.RunDir(target.Key)
 	session, closeLink := r.openAgentLink(id, runDir, &env.Env, len(env.Prefix) == 0)
@@ -481,6 +484,9 @@ func (r *Runner) recordNetwork(result *Result, id string, env sandbox.Env) {
 		}
 	}
 	note := "sandbox network: " + env.Network
+	if env.Warning != "" {
+		note += " (warning: " + env.Warning + ")"
+	}
 	switch env.Network {
 	case sandbox.NetworkOpen:
 		note += " (declared in the agent manifest; egress was not limited)"
@@ -496,11 +502,12 @@ func (r *Runner) recordNetwork(result *Result, id string, env sandbox.Env) {
 	evidence, _, err := task.Record(r.Layout, task.Evidence{
 		Task: id, Kind: "run", By: r.By, Note: note, Passed: len(denied) == 0,
 		Meta: map[string]string{
-			"stage":   "sandbox_network",
-			"network": env.Network,
-			"allow":   strings.Join(env.Allow, ","),
-			"allowed": strings.Join(allowed, ","),
-			"denied":  strings.Join(denied, ","),
+			"stage":     "sandbox_network",
+			"network":   env.Network,
+			"isolation": env.Isolation,
+			"allow":     strings.Join(env.Allow, ","),
+			"allowed":   strings.Join(allowed, ","),
+			"denied":    strings.Join(denied, ","),
 		},
 	})
 	if err != nil {

@@ -288,9 +288,13 @@ seguro ao mesmo tempo:
 
 ### Rede: sem saída por padrão (0.8.0)
 
-A rede do run é criada com `docker network create --internal`: agente, checks e serviços se
-alcançam e nada mais — sem rota para a internet, para o host ou para o serviço de metadata da
-nuvem, e o resolvedor do Docker não responde nome de fora. Duas chaves do mesmo mapa abrem essa
+A rede do run é uma rede macvlan interna (`docker network create --driver macvlan --internal`):
+agente, checks e serviços se alcançam e nada mais — sem rota para a internet, para o host ou para
+o serviço de metadata da nuvem, e o resolvedor do Docker não responde nome de fora. macvlan, e
+não bridge interna, porque a bridge dá ao host um endereço na rede (o gateway), e o container
+alcança então todo serviço do host que escuta em todas as interfaces — o CI pegou exatamente
+isso. Onde não há macvlan (Docker rootless), o run cai para uma bridge interna e o log e a
+evidência dizem o que isso deixa alcançável. Duas chaves do mesmo mapa abrem essa
 rede, e a evidência do run registra qual valeu:
 
 ```yaml
@@ -330,6 +334,8 @@ O que isto **não** cobre, dito em vez de prometido:
   para o conteúdo do worktree. Liste só o que o run precisa.
 - Agente e serviços dividem a rede interna, então o agente alcança toda porta dos serviços, como
   antes.
+- No recurso de bridge interna (sem macvlan) os serviços do host que escutam em todas as
+  interfaces continuam alcançáveis pelo gateway; a evidência registra `isolation: bridge`.
 - Em Docker anterior ao 26 uma rede interna ainda encaminha consultas DNS de fora; use um daemon
   atual (o CI e os mantenedores usam o 29).
 

@@ -59,8 +59,13 @@ Verificado por leitura do código; nada foi executado contra um daemon para esta
 
 ## Desenho entregue
 
-1. `docker network create --internal` em todo run; `network: open` volta à bridge de antes, com
-   log e evidência.
+1. `docker network create --driver macvlan --internal` em todo run; `network: open` volta à
+   bridge de antes, com log e evidência. **Achado no CI (run 50060344435)**: uma bridge
+   `--internal` dá ao host o endereço do gateway, e o container alcançou um listener do host em
+   `172.19.0.1`; reproduzido localmente com um listener no namespace de rede do host Docker. A
+   macvlan interna não tem endereço do host; os testes `TestDockerRunWithoutAllowListHasNoWayOut`
+   falham com bridge e passam com macvlan. Onde macvlan não existe (Docker rootless), recurso
+   para bridge interna com aviso no log e `isolation: bridge` na evidência.
 2. `allow:` (lista `host` = 443, ou `host:porta`) liga um proxy de saída: container `-egress` numa
    bridge própria `-out`, conectado à rede interna com alias `trilha-egress:3128`; o agente fica só
    na rede interna e recebe `HTTP(S)_PROXY`/`http(s)_proxy` e `NO_PROXY` com os serviços.
@@ -89,6 +94,8 @@ Verificado por leitura do código; nada foi executado contra um daemon para esta
 - Exfiltração por destino permitido: um registro ou API listado que aceite upload é saída para o
   conteúdo do worktree. A lista é decisão do operador.
 - O agente alcança toda porta dos serviços da mesma rede (como antes).
+- No recurso de bridge interna (sem macvlan), os serviços do host que escutam em todas as
+  interfaces seguem alcançáveis pelo gateway — dito no log e na evidência, não escondido.
 - Docker < 26 encaminha DNS externo em rede interna (canal de exfiltração por DNS); não há
   checagem de versão do daemon.
 - A transição "0.8.0 avisa, 0.9.0 nega" não foi adotada: o padrão negado vale já na 0.8.0, com

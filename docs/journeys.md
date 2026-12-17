@@ -465,20 +465,22 @@ Worst impact: the agent escapes the worktree, runs as root, or containers are le
 - Expected: the agent and every service carry `--tmpfs … size=` on `/tmp`, `/run` (and the service data dir) and `--ulimit nofile=N:N`, with defaults `1g`/`64m`/`65536` that do not narrow what a run could do under `--memory 1g`; the manifest values replace the defaults; a value that is not a size or a count is refused before any command runs.
 
 **J7.6 The run's network is internal by default** — I `TestDefaultNetworkIsInternalWithNoProxy`,
-`TestOpenNetworkIsABridge`, `TestAllowListStartsTheEgressProxy`; U `TestFromAgentReadsTheNetwork`
+`TestOpenNetworkIsABridge`, `TestAllowListStartsTheEgressProxy`, `TestInternalBridgeFallbackIsSaid`; U `TestFromAgentReadsTheNetwork`
 - Resources: sh, fake docker binary.
 - Preconditions: a fake `docker` that logs every invocation; manifests with no network keys,
   with `network: open`, with `allow:`.
 - Data: a `db` service; `allow: proxy.golang.example, registry.example:8443`; invalid
   `network: bridge`, `allow: https://pkg.example`, `allow: 169.254.169.254:80`, `open` with `allow`.
 - Steps: prepare the sandbox; parse the manifest map.
-- Expected: `network create --internal` and no proxy by default (`TRILHA_EGRESS=none`, no proxy
+- Expected: `network create --driver macvlan --internal` and no proxy by default (`TRILHA_EGRESS=none`, no proxy
   variable); `open` creates a bridge without `--internal`; an allow list creates the internal
   network plus a `-out` bridge, starts the proxy there locked down (`--cap-drop ALL`,
   `--read-only`, `no-new-privileges`, user `65534`) with the list as its only argument, joins it
   to the internal network as `trilha-egress`, keeps the agent on the internal network alone,
   writes `HTTP(S)_PROXY`/`http(s)_proxy` and `NO_PROXY=localhost,127.0.0.1,::1,db`, and teardown
-  removes both networks; invalid values are refused before any command runs.
+  removes both networks; invalid values are refused before any command runs. A daemon that refuses
+  macvlan gets an internal bridge instead, with `isolation: bridge` and a warning that names the
+  host's gateway.
 
 **J7.7 The egress proxy forwards only the list, never to a non-public address** — U
 `TestParseList`, `TestPublic`, `TestProxyAllowsOnlyTheList`, `TestProxyNeverReachesNonPublicAddresses`,
@@ -500,10 +502,11 @@ Worst impact: the agent escapes the worktree, runs as root, or containers are le
 `TestDockerRunWithoutAllowListHasNoWayOut`, `TestDockerAllowListGoesOnlyThroughTheProxy`
 - Resources: Docker (required in CI through `TRILHA_REQUIRE_DOCKER=1`); internet for the
   `example.com` control; the first run builds the proxy image from `golang:1.26-alpine`.
-- Preconditions: a listener on every interface of the host.
+- Preconditions: a listener on every interface of the host, and one in the Docker host's own
+  network namespace (`--network host`: the machine on Linux, the VM under Docker Desktop).
 - Data: image `alpine:3`; `allow: example.com:80, example.com:443`.
-- Steps: from inside the container, `wget` the host (by `host.docker.internal` and by the
-  network's gateway), the metadata address, `example.com` and an IP literal; `nslookup`; CONNECT
+- Steps: from inside the container, `wget` the host (by `host.docker.internal`, by the
+  network's gateway and by every address of the Docker host), the metadata address, `example.com` and an IP literal; `nslookup`; CONNECT
   through `nc`; the same with the proxy variables unset.
 - Expected: the control (`network: open`) reaches the host; without a list nothing outside is
   reached by name or IP and no outside name resolves; with the list `example.com` is reached
