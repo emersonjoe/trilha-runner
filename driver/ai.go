@@ -64,7 +64,7 @@ func (d AI) Execute(ctx context.Context, job Job) (Output, error) {
 		tools = append(tools, writeFile(job.Dir))
 	}
 	if may("run") {
-		tools = append(tools, runCommand(job.Dir, job.AllowedChecks, job.Prefix))
+		tools = append(tools, runCommand(job.Dir, job.AllowedChecks, job.Prefix, job.Network))
 	}
 	// The protocol itself, when its CLI is installed: the model can read the
 	// task, its dependencies and the evidence so far through the same MCP
@@ -396,8 +396,25 @@ func writeFile(root string) *ai.Tool {
 		}))
 }
 
-func runCommand(root string, allowed, prefix []string) *ai.Tool {
-	return ai.NewTool("run_check", "Run one exact allow-listed verification command in the worktree. Network access and credentials are removed.",
+// checkDescription says what a check can and cannot reach, and nothing more:
+// the model plans around it, and an operator reads it in the transcript.
+func checkDescription(prefix []string, network Network) string {
+	const base = "Run one exact allow-listed verification command in the worktree."
+	if len(prefix) == 0 {
+		return base + " It runs on the host with a scrubbed environment: no credentials, GOPROXY=off. The host's network is not restricted."
+	}
+	switch network.Mode {
+	case "allow":
+		return base + " It runs in the run's sandbox container without credentials; its network reaches only the run's services and, through the proxy, " + strings.Join(network.Allow, ", ") + "."
+	case "open":
+		return base + " It runs in the run's sandbox container without credentials; the agent manifest declared network: open, so its network is not restricted."
+	default:
+		return base + " It runs in the run's sandbox container without credentials or internet access; only the run's own services are reachable."
+	}
+}
+
+func runCommand(root string, allowed, prefix []string, network Network) *ai.Tool {
+	return ai.NewTool("run_check", checkDescription(prefix, network),
 		ai.Schema(`{"type":"object","properties":{"command":{"type":"string"}},"required":["command"]}`),
 		ai.Typed(func(ctx context.Context, in struct{ Command string }) (string, error) {
 			if !allowedCommand(in.Command, allowed) {

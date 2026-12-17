@@ -27,6 +27,7 @@ type attemptLoop struct {
 	dir         string
 	env         []string
 	prefix      []string
+	network     driver.Network
 	ai          *driver.AIConfig
 	prompt      string
 	checks      []string
@@ -54,7 +55,7 @@ type attemptLoop struct {
 // attempt starts a fresh session that reads the question and answer quoted.
 func (l *attemptLoop) execute(attemptNumber int, checkpoint string) (driver.Output, error) {
 	job := driver.Job{Task: l.item, Agent: l.manifest, Prompt: l.prompt, Dir: l.dir, Command: l.runner.Command, Env: l.env, Attempt: attemptNumber, Checkpoint: checkpoint, AllowedChecks: l.checks, AI: l.ai, Prefix: l.prefix, RunDir: l.runDir, Self: l.self,
-		Kind: l.runner.Work.Kind, ReadOnly: l.readOnly}
+		Network: l.network, Kind: l.runner.Work.Kind, ReadOnly: l.readOnly}
 	for _, comment := range l.runner.Work.ReviewComments {
 		job.ReplyTo = append(job.ReplyTo, comment.ID)
 	}

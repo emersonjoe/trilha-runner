@@ -9,6 +9,7 @@
 package sandbox
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -21,6 +22,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/emersonjoe/trilha-runner/sandbox/egress"
 	"github.com/emersonjoe/trilha-spec/agent"
 )
 
@@ -30,7 +32,39 @@ type Env struct {
 	Dir    string
 	Env    []string
 	Prefix []string
+	// Network is the sandbox's way out: NetworkNone, NetworkAllow or
+	// NetworkOpen; empty when there is no container (None).
+	Network string
+	// Allow are the destinations (host:port) the egress proxy forwards to.
+	Allow []string
+	// Egress answers what the proxy let through and refused so far. Call it
+	// before the release: the proxy's log goes with its container.
+	Egress func() []egress.Decision
+	// Isolation is how a closed network was made: IsolationMacvlan, or
+	// IsolationBridge when macvlan was unavailable; Warning then says what
+	// that leaves reachable.
+	Isolation string
+	Warning   string
 }
+
+// How a closed network keeps the host out.
+const (
+	IsolationMacvlan = "macvlan"
+	IsolationBridge  = "bridge"
+)
+
+// The network a Docker sandbox gives a run.
+const (
+	// NetworkNone is the default: an internal network, with the run's
+	// services and no way out.
+	NetworkNone = "none"
+	// NetworkAllow is the internal network plus the egress proxy, which
+	// forwards to the manifest's allow list only.
+	NetworkAllow = "allow"
+	// NetworkOpen is a bridge network with the host's way out, as before
+	// 0.8.0: declared in the manifest, logged and recorded.
+	NetworkOpen = "open"
+)
 
 // Sandbox prepares and releases an execution environment. env is the run's
 // environment as KEY=VALUE, including any credential the queue supplied: a
@@ -61,7 +95,8 @@ type Service struct {
 }
 
 // Docker runs an exec driver and checks in a locked-down container. Services
-// share a private bridge network but no Docker socket or host paths.
+// share a private network, internal unless the manifest declares it open,
+// but no Docker socket or host paths.
 type Docker struct {
 	Image    string
 	Services []Service
@@ -75,6 +110,36 @@ type Docker struct {
 	// NoFile is the file-descriptor ceiling (`--ulimit nofile`); 0 means
 	// DefaultNoFile.
 	NoFile int
+	// Open gives the run a bridge network with a way out (`network: open`).
+	// Without it the network is internal.
+	Open bool
+	// Allow are the destinations, host:port as egress.ParseList answers
+	// them, reachable through the egress proxy. Ignored when Open.
+	Allow []string
+}
+
+// Mode answers the network a run of this sandbox gets.
+func (d Docker) Mode() string {
+	switch {
+	case d.Open:
+		return NetworkOpen
+	case len(d.Allow) > 0:
+		return NetworkAllow
+	default:
+		return NetworkNone
+	}
+}
+
+// WithAllow answers the sandbox with destination added to its allow list,
+// once.
+func (d Docker) WithAllow(destination string) Docker {
+	for _, existing := range d.Allow {
+		if existing == destination {
+			return d
+		}
+	}
+	d.Allow = append(append([]string(nil), d.Allow...), destination)
+	return d
 }
 
 // Defaults that change nothing a run could do inside the container's other
@@ -146,6 +211,21 @@ func fromFields(fields map[string]string) (Sandbox, bool, error) {
 		}
 		config.NoFile = n
 	}
+	switch network := strings.ToLower(strings.TrimSpace(fields["network"])); network {
+	case "", NetworkNone:
+	case NetworkOpen:
+		config.Open = true
+	default:
+		return nil, false, fmt.Errorf("sandbox: network %q is not none or open", network)
+	}
+	allow, err := egress.ParseList(fields["allow"])
+	if err != nil {
+		return nil, false, fmt.Errorf("sandbox: allow: %w", err)
+	}
+	if config.Open && len(allow) > 0 {
+		return nil, false, errors.New("sandbox: network: open already reaches everything; drop allow, or drop network: open to keep the list")
+	}
+	config.Allow = allow
 	if raw := strings.TrimSpace(fields["services"]); raw != "" {
 		if err := json.Unmarshal([]byte(raw), &config.Services); err != nil {
 			return nil, false, fmt.Errorf("sandbox: services: %w", err)
@@ -177,8 +257,11 @@ func (d Docker) Prepare(ctx context.Context, dir string, env []string) (Env, fun
 	}
 	id := fmt.Sprintf("trilha-%d", time.Now().UnixNano())
 	network := id + "-net"
+	outside := id + "-out"
 	mainContainer := id + "-agent"
+	proxyContainer := id + "-egress"
 	containers := []string{}
+	networks := []string{network}
 	cleanup := func() error {
 		var failures []string
 		for index := len(containers) - 1; index >= 0; index-- {
@@ -186,8 +269,10 @@ func (d Docker) Prepare(ctx context.Context, dir string, env []string) (Env, fun
 				failures = append(failures, strings.TrimSpace(string(output)))
 			}
 		}
-		if output, err := d.command(context.Background(), "network", "rm", network).CombinedOutput(); err != nil && !strings.Contains(string(output), "not found") {
-			failures = append(failures, strings.TrimSpace(string(output)))
+		for _, name := range networks {
+			if output, err := d.command(context.Background(), "network", "rm", name).CombinedOutput(); err != nil && !strings.Contains(string(output), "not found") {
+				failures = append(failures, strings.TrimSpace(string(output)))
+			}
 		}
 		if len(failures) > 0 {
 			return errors.New(strings.Join(failures, "; "))
@@ -201,8 +286,47 @@ func (d Docker) Prepare(ctx context.Context, dir string, env []string) (Env, fun
 		_ = cleanup()
 		return Env{}, func() error { return nil }, cause
 	}
-	if output, err := d.command(ctx, "network", "create", "--label", "trilha.run="+id, network).CombinedOutput(); err != nil {
+	mode := d.Mode()
+	isolation, warning := "", ""
+	if output, err := d.command(ctx, networkCreate(id, network, mode, false)...).CombinedOutput(); err == nil {
+		if mode != NetworkOpen {
+			isolation = IsolationMacvlan
+		}
+	} else if mode == NetworkOpen {
 		return fail(fmt.Errorf("sandbox: create network: %w: %s", err, strings.TrimSpace(string(output))))
+	} else if fallback, fallbackErr := d.command(ctx, networkCreate(id, network, mode, true)...).CombinedOutput(); fallbackErr != nil {
+		return fail(fmt.Errorf("sandbox: create network: %w: %s; internal bridge: %s", err, strings.TrimSpace(string(output)), strings.TrimSpace(string(fallback))))
+	} else {
+		// Rootless Docker, or a kernel without macvlan: an internal bridge
+		// still has no way to the internet, but the host owns its gateway
+		// address, so a service listening on every interface of the host is
+		// reachable. Said, not hidden.
+		isolation = IsolationBridge
+		warning = "macvlan is unavailable (" + strings.TrimSpace(string(output)) + "), so the run's network is an internal bridge: no internet, but the host's own services listening on every interface are reachable through the network's gateway"
+	}
+	runEnv := []string{"TRILHA_EGRESS=" + mode}
+	if mode == NetworkAllow {
+		if err := d.ensureEgressImage(ctx); err != nil {
+			return fail(err)
+		}
+		// The proxy is the one container with a foot in each network: the
+		// run's internal one, where the agent reaches it by its alias, and a
+		// bridge of its own with the way out.
+		networks = append(networks, outside)
+		if output, err := d.command(ctx, "network", "create", "--label", "trilha.run="+id, outside).CombinedOutput(); err != nil {
+			return fail(fmt.Errorf("sandbox: create egress network: %w: %s", err, strings.TrimSpace(string(output))))
+		}
+		if output, err := d.command(ctx, proxyRun(id, proxyContainer, outside, d.Allow)...).CombinedOutput(); err != nil {
+			return fail(fmt.Errorf("sandbox: start egress proxy: %w: %s", err, strings.TrimSpace(string(output))))
+		}
+		containers = append(containers, proxyContainer)
+		if output, err := d.command(ctx, "network", "connect", "--alias", egress.Alias, network, proxyContainer).CombinedOutput(); err != nil {
+			return fail(fmt.Errorf("sandbox: connect egress proxy: %w: %s", err, strings.TrimSpace(string(output))))
+		}
+		if err := d.ensureUp(ctx, proxyContainer, "the egress proxy"); err != nil {
+			return fail(err)
+		}
+		runEnv = append(runEnv, proxyEnvironment(d.Services)...)
 	}
 	if err := d.ensureImage(ctx, d.Image, absolute); err != nil {
 		return fail(err)
@@ -234,7 +358,7 @@ func (d Docker) Prepare(ctx context.Context, dir string, env []string) (Env, fun
 	}
 	// The run's environment enters the container once, through a file only
 	// this user can read, so no secret is ever an argument of a host process.
-	environmentFile, err := writeEnvironmentFile(env)
+	environmentFile, err := writeEnvironmentFile(append(runEnv, env...))
 	if environmentFile != "" {
 		previous := cleanup
 		cleanup = func() error { defer os.Remove(environmentFile); return previous() }
@@ -260,7 +384,94 @@ func (d Docker) Prepare(ctx context.Context, dir string, env []string) (Env, fun
 		return fail(err)
 	}
 	// No `env` on the prefix: the container already holds the environment.
-	return Env{Dir: absolute, Prefix: []string{first(d.Binary, "docker"), "exec", "-i", "--workdir", "/workspace", mainContainer}}, cleanup, nil
+	prepared := Env{Dir: absolute, Prefix: []string{first(d.Binary, "docker"), "exec", "-i", "--workdir", "/workspace", mainContainer},
+		Network: mode, Allow: append([]string(nil), d.Allow...), Egress: func() []egress.Decision { return nil },
+		Isolation: isolation, Warning: warning}
+	if mode == NetworkOpen {
+		prepared.Allow = nil
+	}
+	if mode == NetworkAllow {
+		prepared.Egress = func() []egress.Decision {
+			output, err := d.command(context.Background(), "logs", proxyContainer).Output()
+			if err != nil {
+				return nil
+			}
+			return egress.ParseLog(string(output))
+		}
+	}
+	return prepared, cleanup, nil
+}
+
+// networkCreate is the `docker network create` of a run. Only an open
+// network has a way out. The default is an internal macvlan network: its
+// containers reach each other and nothing else — no route out, no address of
+// the host (an internal *bridge* still gives the host its gateway address,
+// and a container reaches any host service listening on every interface;
+// macvlan keeps the host off the network), and Docker's resolver answers no
+// name outside it. bridge asks for the internal bridge, the fallback where
+// macvlan is unavailable.
+func networkCreate(id, network, mode string, bridge bool) []string {
+	args := []string{"network", "create", "--label", "trilha.run=" + id}
+	if mode != NetworkOpen {
+		if !bridge {
+			args = append(args, "--driver", "macvlan")
+		}
+		args = append(args, "--internal")
+	}
+	return append(args, network)
+}
+
+// proxyRun starts the egress proxy as locked down as the agent: no
+// capabilities, read-only root, a nobody user, small limits. The allow list
+// is an argument because it is not a secret.
+func proxyRun(id, container, network string, allow []string) []string {
+	return []string{"run", "-d", "--name", container, "--label", "trilha.run=" + id, "--network", network,
+		"--read-only", "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
+		"--pids-limit", "64", "--memory", "128m", "--cpus", "0.5", "--user", "65534:65534",
+		egress.Image(), "-listen", ":" + egress.Port, "-allow", strings.Join(allow, ",")}
+}
+
+// proxyEnvironment points HTTP clients at the egress proxy, in both the
+// upper- and lower-case spellings tools read, and keeps the run's services
+// and loopback off the proxy.
+func proxyEnvironment(services []Service) []string {
+	proxy := "http://" + egress.Alias + ":" + egress.Port
+	direct := []string{"localhost", "127.0.0.1", "::1"}
+	for _, service := range services {
+		direct = append(direct, service.Name)
+	}
+	noProxy := strings.Join(direct, ",")
+	return []string{
+		"HTTP_PROXY=" + proxy, "HTTPS_PROXY=" + proxy, "http_proxy=" + proxy, "https_proxy=" + proxy,
+		"NO_PROXY=" + noProxy, "no_proxy=" + noProxy,
+	}
+}
+
+// ensureEgressImage builds the proxy's image from the source compiled into
+// this binary, once per version of that source.
+func (d Docker) ensureEgressImage(ctx context.Context) error {
+	image := egress.Image()
+	if err := d.command(ctx, "image", "inspect", image).Run(); err == nil {
+		return nil
+	}
+	buildContext, err := egress.Context()
+	if err != nil {
+		return err
+	}
+	build := d.command(ctx, "build", "--label", "trilha.egress=1", "-t", image, "-")
+	build.Stdin = bytes.NewReader(buildContext)
+	if output, err := build.CombinedOutput(); err != nil {
+		return fmt.Errorf("sandbox: build egress proxy image %s (needs %s): %w: %s", image, egress.BuilderImage, err, tail(string(output)))
+	}
+	return nil
+}
+
+func tail(output string) string {
+	output = strings.TrimSpace(output)
+	if len(output) > 2000 {
+		output = "…" + output[len(output)-2000:]
+	}
+	return output
 }
 
 // agentPrivileges drops what the agent does not need and runs it as the user

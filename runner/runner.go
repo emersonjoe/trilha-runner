@@ -13,6 +13,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net"
+	"net/url"
 	"path/filepath"
 	"strings"
 	"time"
@@ -21,6 +23,7 @@ import (
 	"github.com/emersonjoe/trilha-runner/internal/taskcompat"
 	"github.com/emersonjoe/trilha-runner/queue"
 	"github.com/emersonjoe/trilha-runner/sandbox"
+	"github.com/emersonjoe/trilha-runner/sandbox/egress"
 	"github.com/emersonjoe/trilha-runner/worktree"
 	"github.com/emersonjoe/trilha-spec/agent"
 	"github.com/emersonjoe/trilha-spec/execution"
@@ -324,17 +327,36 @@ func (r *Runner) Run(ctx context.Context, id string) (*Result, error) {
 		docker.ReadOnly = true
 		sb = docker
 	}
+	if docker, ok := sb.(sandbox.Docker); ok {
+		// An agent that runs inside the container calls its model from
+		// there: the provider's host joins the allow list by itself, and the
+		// operator is told.
+		if destination := providerDestination(drv.Name(), r.AI); destination != "" && !docker.Open {
+			docker = docker.WithAllow(destination)
+			sb = docker
+			r.logf("sandbox network: %s added to the allow list for the %s driver, which calls its model from inside the container", destination, drv.Name())
+		}
+		switch docker.Mode() {
+		case sandbox.NetworkOpen:
+			r.logf("sandbox network: open (declared by the agent manifest) — the container reaches anything the host reaches; recorded in the run's evidence")
+		case sandbox.NetworkAllow:
+			r.logf("sandbox network: internal, egress only to %s", strings.Join(docker.Allow, ", "))
+		default:
+			r.logf("sandbox network: internal, no egress (declare destinations with `allow:` in the agent manifest's sandbox map)")
+		}
+	}
 	if work.ForeignCode && sb.Name() != "docker" {
 		res.ErrorCode = errorSandboxRequired
 		return fail(failurePolicy, errors.New("foreign code (a branch from a fork) runs only in the Docker sandbox: declare `sandbox: {type: docker, image: …}` in the agent manifest"))
 	}
 	// The run's environment is handed to the sandbox, not to each command: a
 	// sandbox that moves execution elsewhere has to carry the credential there
-	// without ever making it an argument of a host process. On foreign code
-	// the credential goes only to a driver that needs it in its environment
-	// to call the model; the ai driver holds it in process.
+	// without ever making it an argument of a host process. The credential
+	// goes only to a driver that needs it in its environment to call the
+	// model; the ai driver holds it in process, on the host, so its checks
+	// never see it — on the project's code as on a fork's.
 	runEnv := []string{"TRILHA_TASK=" + id}
-	if !work.ForeignCode || drv.Name() != "ai" {
+	if drv.Name() != "ai" {
 		runEnv = append(runEnv, driver.CredentialEnv(r.AI)...)
 	}
 	env, release, err := sb.Prepare(ctx, wt.Path, runEnv)
@@ -346,6 +368,9 @@ func (r *Runner) Run(ctx context.Context, id string) (*Result, error) {
 		return fail("sandbox", err)
 	}
 	defer release()
+	if env.Warning != "" {
+		r.logf("sandbox network: warning: %s", env.Warning)
+	}
 
 	runDir := wm.RunDir(target.Key)
 	session, closeLink := r.openAgentLink(id, runDir, &env.Env, len(env.Prefix) == 0)
@@ -397,13 +422,99 @@ func (r *Runner) Run(ctx context.Context, id string) (*Result, error) {
 		dir: env.Dir, env: env.Env, prefix: env.Prefix, prompt: fresh, checks: checks, ai: r.AI,
 		maxAttempts: maxAttempts, result: res, started: start, fail: fail,
 		agent: session, runDir: runDir, self: self, resume: resume, resumePrompt: resumePrompt(r.Continuation, resume),
-		readOnly: readOnly,
+		readOnly: readOnly, network: driver.Network{Mode: env.Network, Allow: env.Allow},
 	}
 	result, runErr := loop.run()
+	r.recordNetwork(result, id, env)
 	closeLink()
 	r.finishAgent(ctx, result, session, wm, wt, drv.Name())
 	r.attachReport(result, session)
 	return result, runErr
+}
+
+// providerDestination answers the host:port a driver whose agent runs inside
+// the container reaches its model at: the configured base URL's, or
+// Anthropic's API. The ai driver calls the model from the host and needs
+// nothing.
+func providerDestination(driverName string, config *driver.AIConfig) string {
+	if driverName != "claude-code" && driverName != "exec" {
+		return ""
+	}
+	if config != nil && strings.TrimSpace(config.BaseURL) != "" {
+		if parsed, err := url.Parse(config.BaseURL); err == nil && parsed.Hostname() != "" {
+			port := parsed.Port()
+			if port == "" {
+				port = "443"
+				if parsed.Scheme == "http" {
+					port = "80"
+				}
+			}
+			if destination, err := egress.Normalize(net.JoinHostPort(parsed.Hostname(), port)); err == nil {
+				return destination
+			}
+		}
+	}
+	return "api.anthropic.com:443"
+}
+
+// recordNetwork leaves in the run's evidence the network the sandbox had,
+// the destinations it allowed and every destination the egress proxy let
+// through or refused; each refusal is also told to the operator with the
+// way to allow it.
+func (r *Runner) recordNetwork(result *Result, id string, env sandbox.Env) {
+	if result == nil || env.Network == "" {
+		return
+	}
+	var decisions []egress.Decision
+	if env.Egress != nil {
+		decisions = env.Egress()
+	}
+	allowed, denied := []string{}, []string{}
+	seenAllowed, seenDenied := map[string]bool{}, map[string]bool{}
+	var reasons []string
+	for _, decision := range decisions {
+		if decision.Allowed && !seenAllowed[decision.Destination] {
+			seenAllowed[decision.Destination] = true
+			allowed = append(allowed, decision.Destination)
+		}
+		if !decision.Allowed && !seenDenied[decision.Destination] {
+			seenDenied[decision.Destination] = true
+			denied = append(denied, decision.Destination)
+			reasons = append(reasons, strings.TrimSpace(egress.Denied(decision)))
+		}
+	}
+	note := "sandbox network: " + env.Network
+	if env.Warning != "" {
+		note += " (warning: " + env.Warning + ")"
+	}
+	switch env.Network {
+	case sandbox.NetworkOpen:
+		note += " (declared in the agent manifest; egress was not limited)"
+	case sandbox.NetworkAllow:
+		note += "; allow list " + strings.Join(env.Allow, ", ")
+	}
+	if len(denied) > 0 {
+		note += "; denied: " + strings.Join(reasons, " ")
+	}
+	for _, reason := range reasons {
+		r.logf("%s", reason)
+	}
+	evidence, _, err := task.Record(r.Layout, task.Evidence{
+		Task: id, Kind: "run", By: r.By, Note: note, Passed: len(denied) == 0,
+		Meta: map[string]string{
+			"stage":     "sandbox_network",
+			"network":   env.Network,
+			"isolation": env.Isolation,
+			"allow":     strings.Join(env.Allow, ","),
+			"allowed":   strings.Join(allowed, ","),
+			"denied":    strings.Join(denied, ","),
+		},
+	})
+	if err != nil {
+		r.logf("sandbox network: evidence not recorded: %v", err)
+		return
+	}
+	result.Evidence = append(result.Evidence, evidence)
 }
 
 func resumePrompt(continuation *execution.Continuation, resume string) string {

@@ -240,8 +240,8 @@ environment variables during that operation and are not written to logs. Hardene
 only in the Docker sandbox — without it, or with Docker unavailable, the run fails with
 `failure_class: policy` (`sandbox_required`) before the agent starts. The agent and the checks get
 no secret: no inherited token, no deployment secret, and the AI credential only as the variable a
-command-line driver needs to call the model (the `ai` driver keeps it in process, and its checks
-run inside the sandbox). `project.verify` is read from the default branch, never from the fork's
+command-line driver needs to call the model (the `ai` driver keeps it in process, on the project's
+own code as well since 0.8.0, and its checks run inside the sandbox). `project.verify` is read from the default branch, never from the fork's
 branch, and the branch is never pushed.
 
 Profiles may use ordered `steps`, a `migrate` gate before the `switch` step, and multiple
@@ -264,7 +264,7 @@ agent will reach it — over TCP, `pg_isready -h localhost` — because a probe 
 answers while Postgres is still running `initdb`'s temporary server, and the agent then finds
 `db:5432 - no response`.
 
-The runner creates a private network, starts declared services, mounts only the worktree at
+The runner creates a private network (internal: see below), starts declared services, mounts only the worktree at
 `/workspace`, and executes external drivers and checks through `docker exec`. CPU, memory, PID,
 read-only-root, `cap-drop ALL` and `no-new-privileges` limits are fixed by the runner. Two more
 are tunable in the same map: `tmp_size` (size of each writable tmpfs, default `1g`, the memory
@@ -285,6 +285,65 @@ safe at the same time:
   carries no `KEY=VALUE`, because an argument of `docker exec` is an argument of a process on
   the *host*, and `ps` shows it to every user on the machine.
 
+### Network: no way out by default (0.8.0)
+
+The run's network is an internal macvlan network (`docker network create --driver macvlan
+--internal`): the agent, the checks and the services reach each other and nothing else — no route
+to the internet, to the host or to a cloud metadata service, and Docker's resolver answers no
+outside name. macvlan rather than an internal bridge because a bridge gives the host an address
+on the network (its gateway), and a container then reaches every host service listening on all
+interfaces — the CI caught exactly that. Where macvlan is unavailable (rootless Docker), the run
+falls back to an internal bridge and its log and evidence say what that leaves reachable. Two keys of the same map
+open it, and the run's evidence records which one was in force:
+
+```yaml
+sandbox:
+  image: ghcr.io/acme/app-ci:latest
+  allow: proxy.golang.org, sum.golang.org, registry.npmjs.org:443
+```
+
+- `allow` — destinations, `host` (port 443) or `host:port`, separated by commas. The runner
+  starts an egress proxy next to the agent (built once, on the host's daemon, from source compiled
+  into the runner, on `golang:1.26-alpine` pinned by digest) and points `HTTP_PROXY`/`HTTPS_PROXY`
+  (and the lower-case spellings) at it; services and `localhost` stay in `NO_PROXY`. The proxy
+  forwards CONNECT and plain `http://` requests to the listed host:port only, resolves the name
+  itself, and refuses a name that resolves to a loopback, private, link-local (including
+  `169.254.169.254`) or reserved address, whatever the list says. No URL, path or wildcard; an IP
+  literal only if listed and public.
+- `network: open` — the bridge network every run had before 0.8.0, for a project that cannot list
+  its destinations yet. The run's log says so and the evidence records `network: open`.
+
+With the `claude-code` and `exec` drivers, the agent calls its model from inside the container,
+so the provider's host (from the project's base URL, else `api.anthropic.com:443`) joins the list
+by itself and the run's log says it was added. The `ai` driver calls the model from the host and
+needs nothing in the list.
+
+Every run in the sandbox leaves one `run` evidence record with `stage: sandbox_network` and
+`network`, `allow`, `allowed` (destinations the proxy let through) and `denied` (refused). A refused
+client gets `403` with the destination and the key to add; the same line is in the run's log.
+
+What this does **not** cover, stated rather than promised:
+
+- A client that ignores the proxy variables has no way out at all — so it fails rather than
+  leaks, but it also does not get the allow list.
+- Only TCP through the proxy: no UDP, no ICMP, no DNS of its own; the proxy does not inspect TLS,
+  limit bandwidth or filter by path.
+- Anything sent to an allowed destination: a listed registry or API that accepts uploads is a way
+  out for the worktree's content. List only what the run needs.
+- The agent and the services share the internal network, so the agent reaches every service
+  port, as before.
+- With the internal-bridge fallback (no macvlan) the host's services listening on every interface
+  stay reachable through the gateway; the evidence records `isolation: bridge`.
+- On Docker older than 26 an internal network still forwards outside DNS queries; use a current
+  daemon (the CI and the maintainers use 29).
+
+**Migrating from 0.7.x.** A check that downloads dependencies (`go mod download`, `npm ci`,
+`pip install`, `apt-get`) or a service that fetches something at start now fails. Either bake the
+dependencies into the image, list the registries in `allow` (the refused ones are named in the
+run's log and evidence), or declare `network: open` to keep the old behavior while you do.
+`run_check` now says exactly what a check reaches instead of claiming "network access and
+credentials are removed".
+
 ## Packages
 
 | Package | What it is |
@@ -293,7 +352,8 @@ safe at the same time:
 | `driver` | `exec`, `ai`, `claude-code`, `echo`; `driver.Register` for your own |
 | `worktree` | git worktrees per task and run (own, variant, existing, detached), commit, diff stat, doctor, teardown |
 | `queue` | `Local` (the graph) and `Remote` (trilha-cloud client) |
-| `sandbox` | `None` and the local `Docker` sandbox with private services |
+| `sandbox` | `None` and the local `Docker` sandbox with private services and an internal network |
+| `sandbox/egress` | the egress proxy a run's allow list goes through (standard library only) |
 | `cmd/trilha-runner` | the CLI |
 
 Depends on `trilha-spec` (the protocol) and on the `ai` and `ai/mcp` packages of the `trilha`

@@ -191,6 +191,20 @@ Worst impact: a token visible in `ps`, in evidence, in a log or sent to the clou
   `USER` and `LOGNAME` (Claude Code finds a local login by user) and neither the secret nor the
   parent agent's variables.
 
+**J3.5 The ai driver's sandbox holds no credential, and run_check says what it reaches** — I
+`TestTheAIDriverNeverPutsTheCredentialInTheSandbox`; U `TestRunCheckDescriptionPromisesOnlyWhatItDoes`
+- Resources: git, sh; a fake Docker sandbox that records the environment it is handed.
+- Preconditions: a run of the project's own code (not a fork) with a project credential.
+- Data: credential `project-SECRET-0042`; drivers `ai`, `exec`, `claude-code`; run_check on the
+  host, and in a sandbox with network `none`, `allow` (`proxy.golang.example:443`) and `open`.
+- Steps: run the task through the sandbox; build the `run_check` tool for each case.
+- Expected: the `ai` driver (which calls the model from the host) hands the container no
+  credential, so its checks cannot read one; `exec` and `claude-code` still get it as their
+  variable. The tool's text never says the network is removed on the host, and in a sandbox it
+  names exactly what the check reaches: only the services, the listed destinations, or (open)
+  everything. Before 0.8.0 both failed: the container got the key and the text promised "Network
+  access and credentials are removed" in every case.
+
 ## J4 — Cross-repository dependencies · high
 
 *A task depends on `trilha:TASK-001` in a sibling repository.*
@@ -449,6 +463,69 @@ Worst impact: the agent escapes the worktree, runs as root, or containers are le
 - Data: a `db` service; `tmp_size: 2g`, `nofile: 1024`; invalid `2g,exec`, `-1`, `0`, `lots`.
 - Steps: prepare the sandbox; parse the manifest map.
 - Expected: the agent and every service carry `--tmpfs … size=` on `/tmp`, `/run` (and the service data dir) and `--ulimit nofile=N:N`, with defaults `1g`/`64m`/`65536` that do not narrow what a run could do under `--memory 1g`; the manifest values replace the defaults; a value that is not a size or a count is refused before any command runs.
+
+**J7.6 The run's network is internal by default** — I `TestDefaultNetworkIsInternalWithNoProxy`,
+`TestOpenNetworkIsABridge`, `TestAllowListStartsTheEgressProxy`, `TestInternalBridgeFallbackIsSaid`; U `TestFromAgentReadsTheNetwork`
+- Resources: sh, fake docker binary.
+- Preconditions: a fake `docker` that logs every invocation; manifests with no network keys,
+  with `network: open`, with `allow:`.
+- Data: a `db` service; `allow: proxy.golang.example, registry.example:8443`; invalid
+  `network: bridge`, `allow: https://pkg.example`, `allow: 169.254.169.254:80`, `open` with `allow`.
+- Steps: prepare the sandbox; parse the manifest map.
+- Expected: `network create --driver macvlan --internal` and no proxy by default (`TRILHA_EGRESS=none`, no proxy
+  variable); `open` creates a bridge without `--internal`; an allow list creates the internal
+  network plus a `-out` bridge, starts the proxy there locked down (`--cap-drop ALL`,
+  `--read-only`, `no-new-privileges`, user `65534`) with the list as its only argument, joins it
+  to the internal network as `trilha-egress`, keeps the agent on the internal network alone,
+  writes `HTTP(S)_PROXY`/`http(s)_proxy` and `NO_PROXY=localhost,127.0.0.1,::1,db`, and teardown
+  removes both networks; invalid values are refused before any command runs. A daemon that refuses
+  macvlan gets an internal bridge instead, with `isolation: bridge` and a warning that names the
+  host's gateway.
+
+**J7.7 The egress proxy forwards only the list, never to a non-public address** — U
+`TestParseList`, `TestPublic`, `TestProxyAllowsOnlyTheList`, `TestProxyNeverReachesNonPublicAddresses`,
+`TestDeniedMessageSaysHowToAllow`, `TestSidecarSourceUsesOnlyTheStandardLibrary`, `TestBuildContextAndImageTag`
+- Resources: httptest; a fake resolver; a dialer that lands every connection on a loopback upstream.
+- Preconditions: a proxy with an allow list.
+- Data: names under `example` resolving to a public address, to `169.254.169.254`,
+  `127.0.0.1`, `10.0.0.5`, `172.17.0.1`, `fd00::1`, `::1`, a public and a private address
+  together, `::ffff:169.254.169.254`; IP literals listed and not listed; ports listed and not.
+- Steps: CONNECT and plain `http://` requests through the proxy; an origin-form request.
+- Expected: a listed host:port tunnels to the address that was checked; a name listed without a
+  port opens 443 only; an unlisted name, port or literal answers 403 with the destination and
+  how to allow it; a listed name that resolves to any non-public address answers 403 and nothing
+  is dialed; the metadata address, loopback and private addresses cannot even be listed; every
+  decision is a JSON line; the sidecar's source imports the standard library only and its
+  builder image is pinned by digest.
+
+**J7.8 A real container: no way out, or only through the proxy** — I
+`TestDockerRunWithoutAllowListHasNoWayOut`, `TestDockerAllowListGoesOnlyThroughTheProxy`
+- Resources: Docker (required in CI through `TRILHA_REQUIRE_DOCKER=1`); internet for the
+  `example.com` control; the first run builds the proxy image from `golang:1.26-alpine`.
+- Preconditions: a listener on every interface of the host, and one in the Docker host's own
+  network namespace (`--network host`: the machine on Linux, the VM under Docker Desktop).
+- Data: image `alpine:3`; `allow: example.com:80, example.com:443`.
+- Steps: from inside the container, `wget` the host (by `host.docker.internal`, by the
+  network's gateway and by every address of the Docker host), the metadata address, `example.com` and an IP literal; `nslookup`; CONNECT
+  through `nc`; the same with the proxy variables unset.
+- Expected: the control (`network: open`) reaches the host; without a list nothing outside is
+  reached by name or IP and no outside name resolves; with the list `example.com` is reached
+  through the proxy (HTTP and CONNECT), `example.org` answers 403 naming the destination, the
+  host and the metadata address are refused, a client that ignores the proxy gets nowhere, the
+  container still resolves no outside name, the proxy's log holds each decision, and no network
+  remains after release.
+
+**J7.9 The run's evidence records the network, and the provider joins the list** — I
+`TestSandboxNetworkIsRecordedInTheRunEvidence`; U `TestProviderHostJoinsTheAllowListForAgentsInsideTheContainer`
+- Resources: git, sh; a fake Docker sandbox that answers a network mode and an egress log.
+- Preconditions: a run with `allow: proxy.golang.example:443` whose proxy allowed it twice and
+  refused `registry.npmjs.example:443`.
+- Data: drivers `claude-code`, `exec`, `ai`, `echo`; base URLs with and without port and scheme.
+- Steps: run the task; ask for the provider destination of each driver.
+- Expected: one `run` evidence record with `stage: sandbox_network`, `network`, `allow`,
+  `allowed` and `denied`, a note that names the refused destination and how to allow it, and the
+  same line in the operator's log; `claude-code` and `exec` add their model's host:port
+  (default `api.anthropic.com:443`), `ai` and `echo` add nothing.
 
 ## J8 — Deploy and rollback · high
 
