@@ -2,6 +2,17 @@
 
 This project follows semantic versioning.
 
+## 0.7.2 — 2026-12-17
+
+Stack update; nothing a run could do before is narrowed.
+
+### Changed
+
+- `github.com/emersonjoe/trilha` v0.162.1 → v0.167.0 and `github.com/emersonjoe/trilha-spec`
+  v0.4.0 → v0.4.1 (the `go` directive stays `1.22`). The runner uses neither the CSRF cookie, nor
+  `trilha dev`, nor the MCP `ProtocolVersion` the new releases change, so no code changed;
+  `govulncheck ./...` is clean on go1.26.12.
+
 ## 0.7.1 — 2026-12-16
 
 Stack and supply-chain hygiene; nothing a run could do before is narrowed.
