@@ -2,6 +2,51 @@
 
 This project follows semantic versioning.
 
+## 0.8.0 — 2026-12-17
+
+The Docker sandbox has no way out by default. A check or a service that downloads something now
+fails until its destinations are listed — read **Migration** below before upgrading (#23).
+
+### Security
+
+- The run's network is created `--internal`: the agent, the checks and the services reach each
+  other and nothing else — not the internet, not the host, not `169.254.169.254` — and Docker's
+  resolver answers no outside name. Before, every run had a bridge with free egress.
+- `allow:` in the manifest's `sandbox:` map lists destinations (`host` = port 443, or
+  `host:port`). They are reached through an egress proxy the runner starts next to the agent
+  (package `sandbox/egress`, standard library only, built into a `scratch` image from source on
+  `golang:1.26-alpine` pinned by digest, running with no capabilities, read-only, as `65534`). It
+  forwards CONNECT and plain `http://` to the listed host:port only, resolves names itself and
+  refuses any name that resolves to a loopback, private, link-local or reserved address.
+- With the `claude-code` and `exec` drivers the provider's host (base URL, else
+  `api.anthropic.com:443`) joins the list by itself, and the run's log says so.
+- The `ai` driver no longer puts the model credential in the container on the project's own code
+  (it already did not on a fork's): it calls the model from the host, so its checks never see it.
+- `run_check` stops promising "Network access and credentials are removed": on the host it says
+  the network is not restricted; in the sandbox it names exactly what a check reaches.
+- Each sandboxed run records one `run` evidence (`stage: sandbox_network`) with `network`
+  (`none`, `allow`, `open`), `allow`, `allowed` and `denied`; each refusal is also a log line that
+  names the destination and how to allow it.
+
+### Migration
+
+- Checks that download dependencies (`go mod download`, `npm ci`, `pip install`, `apt-get`),
+  `exec` agents that call their own APIs and services that fetch something at start fail with a
+  `403` from the proxy, or with an unresolvable name. Bake dependencies into the image, list the
+  registries in `allow:` (the refused ones are named in the run's log and evidence), or declare
+  `network: open` to keep the 0.7.x bridge while you do — `open` is logged and recorded per run.
+- `network: open` together with `allow:` is refused, as is any `network` other than `none` or
+  `open`, and any `allow` entry that is a URL, a wildcard or a non-public address.
+- The first run with an allow list builds the proxy image on the host's daemon (it pulls
+  `golang:1.26-alpine`); later runs reuse it until the proxy's source changes.
+
+### Not covered
+
+- A client that ignores `HTTP(S)_PROXY` has no way out at all (it fails rather than leaks).
+- No UDP, no ICMP, no TLS inspection, no bandwidth or path limits; what is sent to an allowed
+  destination is the operator's choice to allow.
+- On Docker older than 26 an internal network still forwards outside DNS queries.
+
 ## 0.7.2 — 2026-12-17
 
 Stack update; nothing a run could do before is narrowed.

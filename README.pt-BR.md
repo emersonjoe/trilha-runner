@@ -242,7 +242,8 @@ roda só no sandbox Docker — sem ele, ou com o Docker indisponível, a run fal
 `failure_class: policy` (`sandbox_required`) antes de o agente começar. O agente e os checks não
 recebem segredo nenhum: nenhum token herdado, nenhum segredo de deploy, e a credencial de IA só
 como a variável de que um driver de linha de comando precisa para chamar o modelo (o driver `ai`
-a guarda no processo, e os checks dele rodam dentro do sandbox). O `project.verify` é lido do
+a guarda no processo, também no código do próprio projeto desde a 0.8.0, e os checks dele rodam
+dentro do sandbox). O `project.verify` é lido do
 branch padrão, nunca do branch do fork, e o branch nunca é publicado.
 
 Perfis podem declarar `steps` ordenados, um gate `migrate` antes do passo `switch` e vários
@@ -265,7 +266,7 @@ vai usar — TCP, `pg_isready -h localhost` — porque uma sonda pelo socket Uni
 Postgres ainda roda o servidor temporário do `initdb`, e o agente então encontra
 `db:5432 - no response`.
 
-O runner cria uma rede privada, sobe os serviços declarados, monta só o worktree em
+O runner cria uma rede privada (interna: veja abaixo), sobe os serviços declarados, monta só o worktree em
 `/workspace` e executa drivers externos e checks por `docker exec`. CPU, memória, PIDs, raiz
 somente leitura, `cap-drop ALL` e `no-new-privileges` são fixos no runner. Dois outros se ajustam no mesmo mapa: `tmp_size` (tamanho de cada tmpfs
 gravável, padrão `1g`, o limite de memória a que ele já conta) e `nofile` (teto de descritores de
@@ -285,6 +286,60 @@ seguro ao mesmo tempo:
   carrega nenhum `KEY=VALUE`, porque argumento de `docker exec` é argumento de um processo no
   *host*, e o `ps` mostra isso para qualquer usuário da máquina.
 
+### Rede: sem saída por padrão (0.8.0)
+
+A rede do run é criada com `docker network create --internal`: agente, checks e serviços se
+alcançam e nada mais — sem rota para a internet, para o host ou para o serviço de metadata da
+nuvem, e o resolvedor do Docker não responde nome de fora. Duas chaves do mesmo mapa abrem essa
+rede, e a evidência do run registra qual valeu:
+
+```yaml
+sandbox:
+  image: ghcr.io/acme/app-ci:latest
+  allow: proxy.golang.org, sum.golang.org, registry.npmjs.org:443
+```
+
+- `allow` — destinos, `host` (porta 443) ou `host:porta`, separados por vírgula. O runner sobe um
+  proxy de saída ao lado do agente (compilado uma vez, no daemon do host, a partir do código
+  embutido no runner, sobre `golang:1.26-alpine` fixado por digest) e aponta
+  `HTTP_PROXY`/`HTTPS_PROXY` (e as grafias minúsculas) para ele; serviços e `localhost` ficam em
+  `NO_PROXY`. O proxy encaminha CONNECT e `http://` simples só para host:porta da lista, resolve o
+  nome ele mesmo e recusa nome que resolva para endereço loopback, privado, link-local
+  (`169.254.169.254` incluído) ou reservado, diga a lista o que disser. Sem URL, caminho ou
+  curinga; IP literal só se listado e público.
+- `network: open` — a rede bridge que todo run tinha antes da 0.8.0, para o projeto que ainda não
+  consegue listar seus destinos. O log do run diz isso e a evidência registra `network: open`.
+
+Com os drivers `claude-code` e `exec`, o agente chama o modelo de dentro do container, então o
+host do provedor (da base URL do projeto, senão `api.anthropic.com:443`) entra na lista sozinho e
+o log do run diz que ele foi acrescentado. O driver `ai` chama o modelo a partir do host e não
+precisa de nada na lista.
+
+Todo run no sandbox deixa um registro de evidência `run` com `stage: sandbox_network` e
+`network`, `allow`, `allowed` (destinos que o proxy deixou passar) e `denied` (recusados). Um
+cliente recusado recebe `403` com o destino e a chave a acrescentar; a mesma linha está no log
+do run.
+
+O que isto **não** cobre, dito em vez de prometido:
+
+- Um cliente que ignora as variáveis de proxy não tem saída nenhuma — então falha em vez de
+  vazar, mas também não ganha a lista.
+- Só TCP pelo proxy: sem UDP, sem ICMP, sem DNS próprio; o proxy não inspeciona TLS, não limita
+  banda e não filtra por caminho.
+- O que se manda a um destino permitido: um registro ou API listado que aceita upload é uma saída
+  para o conteúdo do worktree. Liste só o que o run precisa.
+- Agente e serviços dividem a rede interna, então o agente alcança toda porta dos serviços, como
+  antes.
+- Em Docker anterior ao 26 uma rede interna ainda encaminha consultas DNS de fora; use um daemon
+  atual (o CI e os mantenedores usam o 29).
+
+**Migrando da 0.7.x.** Um check que baixa dependências (`go mod download`, `npm ci`,
+`pip install`, `apt-get`) ou um serviço que busca algo na partida agora falha. Ou coloque as
+dependências na imagem, ou liste os registros em `allow` (os recusados aparecem com nome no log e
+na evidência do run), ou declare `network: open` para manter o comportamento antigo enquanto
+isso. O `run_check` agora diz exatamente o que um check alcança, em vez de afirmar "network
+access and credentials are removed".
+
 ## Pacotes
 
 | Pacote | O que é |
@@ -293,7 +348,8 @@ seguro ao mesmo tempo:
 | `driver` | `exec`, `ai`, `claude-code`, `echo`; `driver.Register` para o seu |
 | `worktree` | worktrees git por task e por run (própria, variante, existente, destacada), commit, diff stat, doctor, encerramento |
 | `queue` | `Local` (o grafo) e `Remote` (cliente do trilha-cloud) |
-| `sandbox` | `None` e o sandbox Docker local com serviços privados |
+| `sandbox` | `None` e o sandbox Docker local com serviços privados e rede interna |
+| `sandbox/egress` | o proxy de saída por onde passa a lista de um run (só biblioteca padrão) |
 | `cmd/trilha-runner` | a CLI |
 
 Depende do `trilha-spec` (o protocolo) e dos pacotes `ai` e `ai/mcp` do framework `trilha` —

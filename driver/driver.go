@@ -69,6 +69,16 @@ type Job struct {
 	ReadOnly bool
 	// ReplyTo are the review comments the agent answers with the reply tool.
 	ReplyTo []string
+	// Network is the sandbox's way out, so a tool that runs commands can say
+	// truthfully what they reach. Zero: no sandbox, the host's network.
+	Network Network
+}
+
+// Network is the network a sandboxed command gets: Mode none, allow or open
+// (sandbox.Network*), and the destinations an allow list lets through.
+type Network struct {
+	Mode  string
+	Allow []string
 }
 
 // signal reports to the job's listener, if any.

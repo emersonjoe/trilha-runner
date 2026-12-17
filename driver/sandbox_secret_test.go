@@ -97,3 +97,27 @@ func TestExecEnvironmentIsAnAllowList(t *testing.T) {
 		}
 	}
 }
+
+// run_check tells the model what a check reaches, and no more than is true.
+// Before 0.8.0 it said "Network access and credentials are removed" in every
+// case: on the host nothing restricts the network, and in a Docker sandbox
+// the check kept the container's bridge network and environment.
+func TestRunCheckDescriptionPromisesOnlyWhatItDoes(t *testing.T) {
+	prefix := []string{"docker", "exec", "-i", "--workdir", "/workspace", "trilha-1-agent"}
+	host := runCommand("/w", nil, nil, Network{}).Description
+	if strings.Contains(host, "Network access") || !strings.Contains(host, "network is not restricted") || !strings.Contains(host, "no credentials") {
+		t.Errorf("host: %q", host)
+	}
+	none := runCommand("/w", nil, prefix, Network{Mode: "none"}).Description
+	if !strings.Contains(none, "without credentials or internet access") || !strings.Contains(none, "services") {
+		t.Errorf("none: %q", none)
+	}
+	allow := runCommand("/w", nil, prefix, Network{Mode: "allow", Allow: []string{"proxy.golang.example:443"}}).Description
+	if !strings.Contains(allow, "proxy.golang.example:443") || !strings.Contains(allow, "without credentials") {
+		t.Errorf("allow: %q", allow)
+	}
+	open := runCommand("/w", nil, prefix, Network{Mode: "open"}).Description
+	if !strings.Contains(open, "not restricted") || !strings.Contains(open, "network: open") {
+		t.Errorf("open: %q", open)
+	}
+}
