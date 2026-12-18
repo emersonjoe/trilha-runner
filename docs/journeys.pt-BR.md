@@ -532,6 +532,13 @@ Pior impacto: o agente escapa do worktree, roda como root, ou containers ficam p
   no log do operador; `claude-code` e `exec` acrescentam host:porta do modelo (padrão
   `api.anthropic.com:443`), `ai` e `echo` não acrescentam nada.
 
+**J7.10 O daemon Docker é conferido e o HTTPS passa pelo proxy** — U `TestDaemonVersionParsing`, `TestDaemonForwardsDNSDecision`; I `TestPrepareWarnsOnOldDaemon`, `TestDockerDaemonVersionIsRecognised`, `TestDockerHTTPSClientThroughTheProxy`
+- Recursos: um cliente Docker falso que responde a versão; Docker real e internet para os dois últimos (`TRILHA_REQUIRE_DOCKER=1` no CI); a imagem `golang:1.26-alpine` do proxy.
+- Pré-condições: nenhuma além de `Docker` e `allow: example.com`.
+- Dados: versões `29.7.2`, `26.0.0`, `25.0.5`, `25.0.4`, `24.0.9`, `20.10.24`, `26.1.0-rc1`, `27.0.3+azure`, `fake-id`, vazio.
+- Passos: ler a versão; decidir; preparar um run com o cliente falso e com o daemon real; no container, baixar um módulo por HTTPS com `GOPROXY` no host listado, num não listado e sem as variáveis de proxy.
+- Esperado: só 26.0.0 em diante e 25.0.5 em diante saem sem aviso; um daemon antigo avisa com a versão e o CVE, o run segue e `network: open` não avisa; versão ilegível não avisa; o host listado responde com o próprio 404 (não o 403 do proxy, nem erro de TLS), o não listado recebe 403 (`Forbidden`) e é registrado como recusado, o cliente que ignora o proxy não sai.
+
 ## J8 — Deploy e rollback · alta
 
 *Um perfil de entrega faz deploy, migra, checa saúde e reverte.*

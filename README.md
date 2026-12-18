@@ -299,7 +299,7 @@ open it, and the run's evidence records which one was in force:
 ```yaml
 sandbox:
   image: ghcr.io/acme/app-ci:latest
-  allow: proxy.golang.org, sum.golang.org, registry.npmjs.org:443
+  allow: example.com, sum.golang.org, registry.npmjs.org:443
 ```
 
 - `allow` — destinations, `host` (port 443) or `host:port`, separated by commas. The runner
@@ -334,8 +334,14 @@ What this does **not** cover, stated rather than promised:
   port, as before.
 - With the internal-bridge fallback (no macvlan) the host's services listening on every interface
   stay reachable through the gateway; the evidence records `isolation: bridge`.
-- On Docker older than 26 an internal network still forwards outside DNS queries; use a current
-  daemon (the CI and the maintainers use 29).
+- On a Docker daemon older than 26.0.0 (25.x before 25.0.5 included) an internal network still
+  forwards outside DNS queries (CVE-2024-29018); since 0.8.1 the run checks the daemon's version
+  and says so in its log and evidence, but does not refuse to run. Use a current daemon (the CI
+  and the maintainers use 29). An older daemon was never run here.
+- Rootless Docker was never run: the macvlan-to-internal-bridge fallback is covered by tests with
+  a fake client, not by a real rootless daemon. An agent CLI (`claude-code`) going through the
+  proxy end to end is untested as well; HTTPS through the proxy is proven with the Go toolchain
+  as the client.
 
 **Migrating from 0.7.x.** A check that downloads dependencies (`go mod download`, `npm ci`,
 `pip install`, `apt-get`) or a service that fetches something at start now fails. Either bake the

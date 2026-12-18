@@ -2,6 +2,33 @@
 
 This project follows semantic versioning.
 
+## 0.8.1 — 2026-12-18
+
+The sandbox now checks the Docker daemon it runs on, and its HTTPS path is proven end to end.
+No run is refused and no setting changes (#23).
+
+### Added
+
+- A run on an internal network (the default and `allow:`) asks the daemon its version and, when
+  it is older than 26.0.0 (25.x before 25.0.5 included), logs a warning and records it in the
+  evidence note: those daemons forward the DNS queries of an internal network to the host's
+  resolvers (CVE-2024-29018, moby/moby#47589, fixed in Docker Engine 26.0.0 and backported to
+  25.0.5; GHSA-mq39-4gv4-mvpx). The run still starts. 24.x and 23.x are warned: 24 got no fix, and
+  23.0.11 was unconfirmed when this was written. An unparseable or unanswered version warns
+  nothing; `network: open` is not checked, since it has a way out by design.
+- A real-Docker test (`TestDockerHTTPSClientThroughTheProxy`): an HTTPS client (the Go toolchain
+  fetching a module) reaches `example.com` through the proxy's CONNECT tunnel, is refused
+  for an unlisted host, and gets nowhere with the proxy variables unset.
+
+### Not tested
+
+- Docker older than 26: only the version parsing and the decision are tested (with a fake client);
+  no old daemon was run.
+- Rootless Docker: not run (the maintainer's machine is Docker Desktop on macOS); the
+  internal-bridge fallback stays covered by the fake-client tests only.
+- The Claude Code CLI through the proxy: not run. The installed binary is for macOS, not for the
+  Linux container, and a real call needs a credential, which no test may read or use.
+
 ## 0.8.0 — 2026-12-17
 
 The Docker sandbox has no way out by default. A check or a service that downloads something now
