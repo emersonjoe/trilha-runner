@@ -206,3 +206,43 @@ func TestDockerAllowListGoesOnlyThroughTheProxy(t *testing.T) {
 		t.Fatalf("networks remained after teardown: %s", output)
 	}
 }
+
+// goFetch is a real HTTPS client: the go tool in the image asks a module proxy
+// for a module that does not exist (the fixtures name only example hosts), over TLS with its own certificate check, honouring
+// HTTPS_PROXY with CONNECT. (The sandbox's tmpfs is noexec, so a program
+// compiled inside it could not run; the toolchain itself can.)
+func goFetch(proxy string) string {
+	return "rm -rf /tmp/gopath /tmp/gocache; export HOME=/tmp GOCACHE=/tmp/gocache GOPATH=/tmp/gopath GOSUMDB=off GOFLAGS=-modcacherw GOPROXY=" + proxy +
+		" && go mod download -json example.com/m" + "@latest 2>&1"
+}
+
+// SC-002, over TLS: a real HTTPS client in the sandbox reaches a listed host
+// through the proxy's CONNECT tunnel, with the certificate checked end to end
+// (the proxy sees no plaintext), and is refused for a host that is not listed.
+func TestDockerHTTPSClientThroughTheProxy(t *testing.T) {
+	requireDocker(t)
+	b := start(t, Docker{Image: egress.BuilderImage, Allow: []string{"example.com"}})
+	// A 404 from the listed host proves the tunnel and the certificate check:
+	// the answer is the remote server's, not the proxy's 403 and not a TLS error.
+	if output, _ := b.sh(goFetch("https://example.com")); !strings.Contains(output, "404") || strings.Contains(output, "Forbidden") || strings.Contains(output, "x509") {
+		t.Fatalf("HTTPS to a listed host did not reach it: %s; log %+v", output, b.env.Egress())
+	}
+	if output, _ := b.sh(goFetch("https://example.org")); !strings.Contains(output, "Forbidden") {
+		t.Fatalf("HTTPS to an unlisted host was not refused by the proxy: %s", output)
+	}
+	if output, _ := b.sh("unset https_proxy HTTPS_PROXY; " + goFetch("https://example.com")); strings.Contains(output, "404") || strings.Contains(output, "Forbidden") {
+		t.Fatalf("an HTTPS client that ignores the proxy got out: %s", output)
+	}
+	var allowed, refused []string
+	for _, decision := range b.env.Egress() {
+		if decision.Allowed {
+			allowed = append(allowed, decision.Destination)
+		} else {
+			refused = append(refused, decision.Destination)
+		}
+	}
+	if !strings.Contains(strings.Join(allowed, ","), "example.com:443") ||
+		!strings.Contains(strings.Join(refused, ","), "example.org:443") {
+		t.Fatalf("egress log: allowed %v, refused %v", allowed, refused)
+	}
+}

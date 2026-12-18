@@ -527,6 +527,13 @@ Worst impact: the agent escapes the worktree, runs as root, or containers are le
   same line in the operator's log; `claude-code` and `exec` add their model's host:port
   (default `api.anthropic.com:443`), `ai` and `echo` add nothing.
 
+**J7.10 The Docker daemon is checked and HTTPS goes through the proxy** — U `TestDaemonVersionParsing`, `TestDaemonForwardsDNSDecision`; I `TestPrepareWarnsOnOldDaemon`, `TestDockerDaemonVersionIsRecognised`, `TestDockerHTTPSClientThroughTheProxy`
+- Resources: a fake Docker client that answers the version; real Docker and internet for the last two (`TRILHA_REQUIRE_DOCKER=1` in CI); the proxy's `golang:1.26-alpine` image.
+- Preconditions: nothing beyond Docker and `allow: example.com`.
+- Data: versions `29.7.2`, `26.0.0`, `25.0.5`, `25.0.4`, `24.0.9`, `20.10.24`, `26.1.0-rc1`, `27.0.3+azure`, `fake-id`, empty.
+- Steps: read the version; decide; prepare a run with the fake client and with the real daemon; inside the container download a module over HTTPS with `GOPROXY` on the listed host, on an unlisted one and with the proxy variables unset.
+- Expected: only 26.0.0 and later and 25.0.5 and later pass without a warning; an old daemon warns with its version and the CVE, the run goes on, and `network: open` does not warn; an unreadable version does not warn; the listed host answers with its own 404 (not the proxy's 403, not a TLS error), the unlisted one gets 403 (`Forbidden`) and is recorded as refused, the client that ignores the proxy gets nowhere.
+
 ## J8 — Deploy and rollback · high
 
 *A delivery profile deploys, migrates, health-checks, and rolls back.*

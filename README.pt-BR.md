@@ -300,7 +300,7 @@ rede, e a evidência do run registra qual valeu:
 ```yaml
 sandbox:
   image: ghcr.io/acme/app-ci:latest
-  allow: proxy.golang.org, sum.golang.org, registry.npmjs.org:443
+  allow: example.com, sum.golang.org, registry.npmjs.org:443
 ```
 
 - `allow` — destinos, `host` (porta 443) ou `host:porta`, separados por vírgula. O runner sobe um
@@ -336,8 +336,14 @@ O que isto **não** cobre, dito em vez de prometido:
   antes.
 - No recurso de bridge interna (sem macvlan) os serviços do host que escutam em todas as
   interfaces continuam alcançáveis pelo gateway; a evidência registra `isolation: bridge`.
-- Em Docker anterior ao 26 uma rede interna ainda encaminha consultas DNS de fora; use um daemon
-  atual (o CI e os mantenedores usam o 29).
+- Num daemon Docker anterior ao 26.0.0 (inclui o 25.x antes do 25.0.5) uma rede interna ainda
+  encaminha consultas DNS de fora (CVE-2024-29018); desde a 0.8.1 o run confere a versão do
+  daemon e avisa no log e na evidência, mas não se recusa a rodar. Use um daemon atual (o CI e os
+  mantenedores usam o 29). Nunca se rodou um daemon mais antigo aqui.
+- Docker rootless nunca foi rodado: o recurso de macvlan para bridge interna é coberto por testes
+  com cliente falso, não por um daemon rootless real. Uma CLI de agente (`claude-code`) passando
+  pelo proxy de ponta a ponta também não foi testada; o HTTPS pelo proxy está provado com a
+  toolchain Go como cliente.
 
 **Migrando da 0.7.x.** Um check que baixa dependências (`go mod download`, `npm ci`,
 `pip install`, `apt-get`) ou um serviço que busca algo na partida agora falha. Ou coloque as

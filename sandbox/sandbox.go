@@ -304,6 +304,14 @@ func (d Docker) Prepare(ctx context.Context, dir string, env []string) (Env, fun
 		isolation = IsolationBridge
 		warning = "macvlan is unavailable (" + strings.TrimSpace(string(output)) + "), so the run's network is an internal bridge: no internet, but the host's own services listening on every interface are reachable through the network's gateway"
 	}
+	if mode != NetworkOpen {
+		if old := d.checkDaemon(ctx); old != "" {
+			if warning != "" {
+				warning += "; "
+			}
+			warning += old
+		}
+	}
 	runEnv := []string{"TRILHA_EGRESS=" + mode}
 	if mode == NetworkAllow {
 		if err := d.ensureEgressImage(ctx); err != nil {
