@@ -2,6 +2,15 @@
 
 This project follows semantic versioning.
 
+## 0.8.2 — 2026-12-19
+
+Stack update; nothing a run could do before is narrowed.
+
+### Changed
+
+- `github.com/emersonjoe/trilha` v0.167.0 → v0.169.1 and `github.com/emersonjoe/trilha-spec`
+  v0.4.1 → v0.4.2 (the `go` directive stays `1.22`). No code changed beyond the version constant.
+
 ## 0.8.1 — 2026-12-18
 
 The sandbox now checks the Docker daemon it runs on, and its HTTPS path is proven end to end.
