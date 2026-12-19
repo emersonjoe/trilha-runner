@@ -1,4 +1,4 @@
-github.com/emersonjoe/trilha v0.167.0 h1:BQNk2na96ttFV8FugeRUorLmcQ0GCfM+SQ5chZri03I=
-github.com/emersonjoe/trilha v0.167.0/go.mod h1:VSXzFFEW7IHvBCNQKfd+Eq/MjqEaX/FmRss/b5jvJDM=
-github.com/emersonjoe/trilha-spec v0.4.1 h1:jv+xmxmwzQD0eTfloXHtGXfYhn7tXDDtZoBf8skP0U0=
-github.com/emersonjoe/trilha-spec v0.4.1/go.mod h1:r9UIvZ01Y69wfwg6AJ+k3/GOX2C4UTwZONwH7FU1eO4=
+github.com/emersonjoe/trilha v0.169.1 h1:2THcK8Zd8KeVKzFQpElf6LGyYEZAbgIb6Rev46WnmpM=
+github.com/emersonjoe/trilha v0.169.1/go.mod h1:VSXzFFEW7IHvBCNQKfd+Eq/MjqEaX/FmRss/b5jvJDM=
+github.com/emersonjoe/trilha-spec v0.4.2 h1:swhvwxpy8PqoEppwIC7HAxSGOGF7Vhnzk8eAyG659cM=
+github.com/emersonjoe/trilha-spec v0.4.2/go.mod h1:r9UIvZ01Y69wfwg6AJ+k3/GOX2C4UTwZONwH7FU1eO4=
